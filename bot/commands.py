@@ -13,7 +13,10 @@ from bot import party_prompts as prompts
 from bot.social_reactions import SocialReactions
 from bot.local_ai import LocalAIReplyWorker
 from bot.card_players import RoomCardPlayers
-from bot.collectibles import CARD_DROP_FILTERS, TICKET_TYPES, CollectibleDrops, THEMED_COLLECTIONS
+from bot.collectibles import (
+    CARD_DROP_FILTERS, RARITY_WEIGHT, THEMED_COLLECTIONS, TICKET_TYPES,
+    CollectibleDrops, rank_stars,
+)
 from config.settings import load_settings
 
 
@@ -286,6 +289,7 @@ class CommandHandler(QObject):
             "tt": self.tic_tac_toe,
             "m": self.tic_tac_toe_move,
             "help": self.help,
+            "ping": self.ping,
         }
 
         # -----------------------------------------------------
@@ -2392,15 +2396,18 @@ class CommandHandler(QObject):
             else:
                 return ("Use !drop [bird|dinosaur|dragon|disney|barbie|kpop], !drop ticket, "
                         "!drop steal|defend|sacrifice [tier], or !drop 1-7.")
-        if tier and tier not in {"common", "uncommon", "rare", "epic", "legendary"}:
-            return "Tier must be common, uncommon, rare, epic, or legendary."
+        if tier in {"1", "2", "3", "4", "5"}:
+            tier = tuple(RARITY_WEIGHT)[int(tier) - 1]
+        if tier and tier not in RARITY_WEIGHT:
+            return "Use a star rank from 1 to 5."
         if ticket_type == "sacrifice" and tier == "legendary":
-            return "Sacrifice Cards go up to EPIC; save Legendary for rare drops or three Epic sacrifices."
+            return "Sacrifice Cards are available at 1–4 stars."
         permissions = getattr(self, "room_permissions", None)
         if permissions is None or not permissions.owner:
             return "Set the verified room owner in the CrowBot app first."
-        if not permissions.is_owner(username):
-            return "🔒 Only the registered room owner can manually spawn drops."
+        account = self.card_player.account_username if self.card_player else ""
+        if not permissions.is_owner(account):
+            return "🔒 Only the verified room owner can manually spawn drops."
         if self.collectibles.expired():
             pass
         if self.collectibles.active is not None:
@@ -2475,19 +2482,20 @@ class CommandHandler(QObject):
         return self.collectibles.unprotect_card(self.card_player, " ".join(arguments))
 
     def hidden_card_catalog(self, arguments, username):
-        """Owner-only, intentionally unlisted creature-card catalog browser."""
+        """Owner-only, intentionally unlisted card catalog browser."""
         permissions = getattr(self, "room_permissions", None)
-        if permissions is None or not permissions.owner or not permissions.is_owner(username):
+        account = self.card_player.account_username if self.card_player else ""
+        if permissions is None or not permissions.is_owner(account):
             return "🔒 This hidden card catalog is owner-only."
 
         if not arguments or arguments[0].casefold() != "list":
             return f"Use {self.prefix}c list [page|next|prev|card name]."
 
-        from bot.collectibles import CATALOG, CATALOG_BY_BASE_NAME, CATALOG_BY_NAME
+        from bot.collectibles import CATALOG
 
         query = " ".join(arguments[1:]).strip()
-        if query and query.casefold() not in {"next", "prev", "previous"}:
-            card = CATALOG_BY_NAME.get(query.casefold()) or CATALOG_BY_BASE_NAME.get(query.casefold())
+        if query and not query.isdecimal() and query.casefold() not in {"next", "prev", "previous"}:
+            card = self.collectibles.lookup_card(query)
             if card is None:
                 matches = [item for item in CATALOG
                            if query.casefold() in item[1].casefold()
@@ -2526,20 +2534,20 @@ class CommandHandler(QObject):
         listing = "\n".join(
             self.collectibles.render_card(item) for item in rows
         )
-        return (f"🔐 PRIVATE BESTIARY · {len(CATALOG)} cards · page {page}/{total_pages}\n"
+        return (f"🔐 PRIVATE CARD CATALOG · {len(CATALOG)} cards · page {page}/{total_pages}\n"
                 f"{listing}\n"
                 f"Navigate: {self.prefix}c list next | {self.prefix}c list prev | "
                 f"{self.prefix}c list <page>\n"
                 f"View a card: {self.prefix}c list <exact card name>")
 
     def pet_rarities(self, arguments, username):
-        from bot.collectibles import CATALOG, RARITY_WEIGHT
+        from bot.collectibles import CATALOG
         if arguments:
             card = self.collectibles.lookup_card(" ".join(arguments))
             if not card:
                 return f"Card not found. Use {self.prefix}rarities <card-id>."
-            return f"{self.collectibles.render_card(card)} · {card[3].title()}"
-        odds = " | ".join(f"{tier.upper()} {weight}%" for tier, weight in RARITY_WEIGHT.items())
+            return self.collectibles.render_card(card)
+        odds = " | ".join(f"{rank_stars(tier)} {weight}%" for tier, weight in RARITY_WEIGHT.items())
         return (f"🐾 {len(CATALOG)} collectible cards\n{odds}\n"
                 "Tickets have matching tiers. Use !collection <page> to browse.")
 
@@ -2633,129 +2641,161 @@ class CommandHandler(QObject):
     # HELP
     # =========================================================
 
+    def ping(self, arguments, username):
+        return f"🏓 CrowBot pong in this room, {username}!"
+
     def help(self, arguments, username):
-        """Show a short command menu or a focused help page."""
+        """Show one command per line, with detail pages for longer topics."""
         p = self.prefix
         topic = arguments[0].casefold() if arguments else ""
-        topic = {
+        aliases = {
             "m": "music", "g": "games", "f": "fun", "sys": "system",
-            "pet": "pets", "p": "pets",
-        }.get(topic, topic)
+            "pet": "cards", "pets": "cards", "p": "cards", "c4": "connect4",
+            "ttt": "tictactoe", "quiz": "trivia",
+        }
+        topic = aliases.get(topic, topic)
         menus = {
+            "": (
+                "🐦 CROWBOT", "",
+                "help music · Music and queue",
+                "help games · Games",
+                "help cards · Cards and collections",
+                "help fun · Party commands",
+                "help system · Room and admin tools",
+            ),
             "music": (
-                "🎵 MUSIC\n\n"
-                "REQUESTS & QUEUE\n"
-                f"{p}p <song>  Request a song\n"
-                f"{p}q  Show queue\n"
-                f"{p}np  Show now playing\n"
-                f"{p}s  Skip song\n"
-                f"{p}pa  Pause\n"
-                f"{p}r  Resume\n"
-                f"{p}rm <#>  Remove a queued song\n"
-                f"{p}clear  Clear queue\n\n"
-                "ARTIST DJ\n"
-                f"{p}dj <artist>  Play that artist\n"
-                f"{p}dj off  Stop artist DJ\n"
-                f"{p}autoplay on|off  Toggle continuous music\n"
-                f"{p}language <name>  Set DJ language\n"
-                f"{p}djstatus  Check DJ mode"
+                "🎵 MUSIC", "",
+                "p <song or URL> · Request a song",
+                "ytsearch <query> · Search YouTube",
+                "q · Show the queue",
+                "np · Show the current song",
+                "djstatus · Show the current DJ state", "",
+                "help playback · Playback controls",
+                "help dj · AutoDJ controls",
+            ),
+            "playback": (
+                "🎵 PLAYBACK · ROOM ADMINS", "",
+                "s · Skip the current song",
+                "pa · Pause playback",
+                "r · Resume playback",
+                "stop · Stop music and autoplay",
+                "rm <queue number> · Remove a song",
+                "clear · Clear the queue",
+            ),
+            "dj": (
+                "🎧 AUTODJ · ROOM ADMINS", "",
+                "dj <artist> · Play an artist continuously",
+                "dj off · Disable DJ mode",
+                "autoplay <on|off|status> · Manage autoplay",
+                "language <name|match|off> · Set discovery language",
             ),
             "games": (
-                "🎮 GAMES MENU\n\n"
-                "CONNECT 4\n"
-                f"{p}c4  Start a challenge\n"
-                f"{p}join  Join the waiting game\n"
-                f"{p}drop <1-7>  Drop a piece into a column\n"
-                f"{p}board  Show the board\n"
-                f"{p}end4  End the game\n\n"
-                "TIC-TAC-TOE\n"
-                f"{p}ttt  Start a challenge\n"
-                f"{p}accept  Join the waiting game\n"
-                f"{p}move <1-9>  Place your mark\n"
-                f"{p}tttboard  Show the board\n"
-                f"{p}tttend  End the game\n\n"
-                "TRIVIA\n"
-                f"{p}quiz  Start a question\n"
-                f"{p}a <answer>  Submit your answer\n\n"
-                "RIDDLE\n"
-                f"{p}riddle  Start a riddle\n"
-                f"{p}ra <answer>  Submit your answer\n\n"
-                "NUMBER GUESS\n"
-                f"{p}guess  Start a round\n"
-                f"{p}g <number>  Make a guess\n\n"
-                "QUICK PLAY\n"
-                f"{p}rps <rock|paper|scissors>  Play RPS\n"
-                f"{p}spin  Pick a recently active player\n"
-                f"{p}top  Show game scores\n\n"
-                "CREATURE ARENA\n"
-                f"{p}duel @name  Challenge a player\n"
-                f"{p}duel accept  Accept a challenge\n"
-                f"{p}duel cancel  Cancel your challenge\n"
-                "Arena matches award points and never transfer cards.\n\n"
-                f"🐾 Pet collecting has its own menu: {p}h pets"
+                "🎮 GAMES", "",
+                "help connect4 · Connect Four",
+                "help tictactoe · Tic-tac-toe",
+                "help trivia · Trivia, riddles and number guessing",
+                "help arena · Card duels", "",
+                "rps <rock|paper|scissors> · Play rock-paper-scissors",
+                "spin · Pick an active player",
+                "top · Show game scores",
             ),
-            "pets": (
-                "🐾 PET GAME\n\n"
-                "DROP & COLLECTION\n"
-                f"{p}drops  Show active drop or next drop\n"
-                f"{p}catch  Catch the active drop\n"
-                f"{p}collection [disney|barbie|kpop] [page]  Browse cards\n"
-                f"{p}rarities [card-id]  Show drop odds or a card’s rarity\n\n"
-                "DIRECT STEAL · NO ACCEPTANCE\n"
-                f"{p}steal @display-name <card-id>  Take that card instantly\n"
-                "Target must have chatted in this room in the last 5 minutes.\n"
-                "Use a Steal Ticket matching the card's exact rarity.\n"
-                "Protected cards cannot be taken. One ticket steals one copy.\n\n"
-                "DEFENSE\n"
-                f"{p}defend <card-id>  Protect one card with its rarity ticket\n"
-                f"{p}unprotect <card-id>  Remove one shield\n\n"
-                "SACRIFICE\n"
-                f"{p}sacrifice <2-3 card IDs>  Same-rank cards only\n"
-                "Two reroll at the same rank; three create one rank higher.\n"
-                "A matching Sacrifice Card is required.\n\n"
-                "DROP TIMERS\n"
-                "Creatures: 12–30 min\n"
-                "Steal Tickets: 20–40 min\n"
-                "Defense Tickets: 25–45 min\n"
-                "Sacrifice Cards: 45–75 min"
+            "connect4": (
+                "🎮 CONNECT FOUR", "",
+                "c4 · Start a challenge",
+                "join · Join the waiting game",
+                "drop <1–7> · Drop a piece",
+                "board · Show the board",
+                "end4 · End the game",
+            ),
+            "tictactoe": (
+                "🎮 TIC-TAC-TOE", "",
+                "ttt · Start a challenge",
+                "accept · Join the waiting game",
+                "move <1–9> · Place your mark",
+                "tttboard · Show the board",
+                "tttend · End the game",
+            ),
+            "trivia": (
+                "🧩 TRIVIA, RIDDLES & NUMBERS", "",
+                "quiz · Start trivia",
+                "a <answer> · Answer trivia", "",
+                "riddle · Start a riddle",
+                "ra <answer> · Answer the riddle", "",
+                "guess · Start a number round",
+                "g <number> · Make a guess",
+            ),
+            "arena": (
+                "⚔️ CARD ARENA", "",
+                "duel @display-name · Challenge a player",
+                "duel accept · Accept a challenge",
+                "duel cancel · Cancel a challenge",
+            ),
+            "cards": (
+                "🎴 CARDS & COLLECTIONS", "",
+                "drops · Check the active or next drop",
+                "catch · Claim the active drop",
+                "collection [page] · Browse your cards",
+                "collection <disney|barbie|kpop> [page] · Filter your cards",
+                "rarities [card-id] · Check drop odds or card rarity", "",
+                "help tickets · Steal, protect or sacrifice cards",
+            ),
+            "tickets": (
+                "🎟 TICKETS", "",
+                "steal @display-name <card-id> · Try to steal one copy",
+                "defend <card-id> · Protect one copy",
+                "unprotect <card-id> · Remove one shield",
+                "sacrifice <2–3 card IDs> · Reroll or upgrade cards",
             ),
             "fun": (
-                "🎭 PARTY & FUN\n\n"
-                f"{p}tod <name>  Truth or dare\n"
-                f"{p}truth <name>  Truth\n"
-                f"{p}dare <name>  Dare\n"
-                f"{p}wyr  Would you rather\n"
-                f"{p}nhie  Never have I ever\n"
-                f"{p}8ball <question>  Ask the magic 8-ball\n"
-                f"{p}roast @name  Playful roast\n"
-                f"{p}j  Tell a joke\n"
-                f"{p}meme  Share a meme\n"
-                f"{p}question  Icebreaker"
+                "🎭 PARTY & FUN", "",
+                "tod [name] · Truth or dare",
+                "truth [name] · Truth",
+                "dare [name] · Dare", "",
+                "wyr · Would you rather",
+                "nhie · Never have I ever",
+                "8ball <question> · Ask the magic 8-ball",
+                "roast [name] · Playful roast",
+                "j · Tell a joke",
+                "meme · Share a meme",
+                "question · Icebreaker",
             ),
             "system": (
-                "⚙️ SYSTEM · OWNER & ROOM ADMIN\n\n"
-                "OWNER SETUP\n"
-                f"{p}linkowner  Verify the room owner account\n"
-                f"{p}approvemod <name>  Approve a pending admin\n"
-                f"{p}removemod <name>  Remove an admin\n"
-                f"{p}welcome <text>  Set the room greeting\n"
-                f"{p}welcome on|off  Toggle the greeting\n\n"
-                "ROOM ACCESS & COMMANDS\n"
-                f"{p}requestmod  Ask the owner for admin access\n"
-                f"{p}mods  List room admins\n"
-                f"{p}whoami  Check your room role\n"
-                f"{p}lock <command>  Restrict a command to admins\n"
-                f"{p}unlock <command>  Reopen a command\n"
-                f"{p}locks  List restricted commands"
+                "⚙️ ROOM TOOLS", "",
+                "ping · Check if CrowBot responds",
+                "whoami · Check your room role",
+                "mods · List room admins",
+                "requestmod · Request admin access",
+                "locks · List restricted commands", "",
+                "help admin · Admin controls",
+                "help owner · Owner controls",
+            ),
+            "admin": (
+                "🛡️ ROOM ADMIN", "",
+                "lock <command> · Restrict a command",
+                "unlock <command> · Reopen a command",
+                "welcome <text> · Set the room greeting",
+                "welcome <on|off> · Toggle the greeting",
+                "welcometest · Preview the greeting",
+            ),
+            "owner": (
+                "🔑 ROOM OWNER", "",
+                "linkowner · Request account verification",
+                "approvemod <display name> · Approve an admin",
+                "removemod <display name> · Remove an admin", "",
+                "petdrop <disney|barbie|kpop> [1–5] · Drop a themed card",
+                "petdrop <steal|defend|sacrifice> [1–5] · Drop a ticket",
             ),
         }
-        if topic in menus:
-            return menus[topic]
-        return (
-            "🐦 CROWBOT MENU\n\n"
-            f"{p}h m  Music\n"
-            f"{p}h g  Games\n"
-            f"{p}h pets  Pet collecting\n"
-            f"{p}h f  Party & fun\n"
-            f"{p}h sys  Room tools"
-        )
+        if topic not in menus:
+            return f"Help topic not found. Type {p}help for the menu."
+        title, *commands = menus[topic]
+        lines = [title, *(p + command if command else "" for command in commands)]
+        if topic == "tickets":
+            lines.extend((
+                "",
+                "Use a ticket with the same stars as the card.",
+                "A shield blocks one steal, then breaks. The Steal Ticket is spent.",
+                "Target must have chatted in the last 5 minutes.",
+                "Sacrifice two for the same rarity or three for the next tier.",
+            ))
+        return "\n".join(lines)

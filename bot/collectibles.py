@@ -30,6 +30,7 @@ LEGACY_PET_NAMES = {
 
 RARITY_WEIGHT = {"common": 35, "uncommon": 40, "rare": 17, "epic": 7.5, "legendary": 0.5}
 RARITY_RANK = {name: i for i, name in enumerate(RARITY_WEIGHT)}
+
 TICKET_LABELS = {"steal": "Steal Ticket", "defend": "Defense Ticket", "sacrifice": "Sacrifice Card"}
 TICKET_TYPES = tuple(TICKET_LABELS)
 TICKET_TYPE_WEIGHT = {"steal": 40, "defend": 40, "sacrifice": 20}
@@ -136,6 +137,11 @@ SPECIES = (
 )
 
 assert len(PREFIXES) == 20 and len(SPECIES) == 50
+
+
+def rank_stars(tier):
+    return "★" * (RARITY_RANK[tier] + 1)
+
 
 def _card_rarity(base_tier, element_bonus, size):
     tiers = tuple(RARITY_WEIGHT)
@@ -437,11 +443,11 @@ class CollectibleDrops:
 
     @staticmethod
     def render_card(card):
-        return f"{card[4]} · {card[1]}"
+        return f"{card[4]} · {card[1]} · {rank_stars(card[3])}"
 
     @staticmethod
     def render_ticket(ticket_type, tier):
-        return f"{tier.title()} {TICKET_LABELS[ticket_type]}"
+        return f"{TICKET_LABELS[ticket_type]} · {rank_stars(tier)}"
 
     def catch(self, username):
         player = self._player(username)
@@ -525,7 +531,7 @@ class CollectibleDrops:
                                 weights=[qty for _, qty in owned], k=1)[0]
 
     def steal_card(self, winner, loser, reference):
-        """Instantly transfer one requested, unshielded card using its exact-tier ticket."""
+        """Spend a matching ticket to take an unshielded copy or break one shield."""
         winner_key, loser_key = self._player(winner), self._player(loser)
         if winner_key == loser_key:
             return "You cannot steal a card from yourself."
@@ -537,29 +543,27 @@ class CollectibleDrops:
             rows = db.execute("""SELECT item,quantity FROM collections
                                   WHERE player=?""", (loser_key,)).fetchall()
             owned_item = None
-            owned_quantity = 0
-            protected_count = 0
+            protected_item = None
             for item, quantity in rows:
                 stored_card = CATALOG_BY_NAME.get(item.casefold())
-                if not stored_card or stored_card[4] != card[4]:
+                if not stored_card or stored_card[4] != card[4] or quantity <= 0:
                     continue
                 shielded = db.execute("""SELECT quantity FROM protected_cards
                                          WHERE player=? AND item=?""",
                                       (loser_key, item)).fetchone()
                 shields = shielded[0] if shielded else 0
                 if quantity > shields:
-                    owned_item, owned_quantity = item, quantity
-                    protected_count = shields
+                    owned_item = item
                     break
-            if owned_item is None:
-                db.rollback()
-                return f"{loser} has no unshielded copy of {card[4]}."
+                protected_item = item
+            if owned_item is None and protected_item is None:
+                return f"{loser} has no copy of {card[4]}."
             ticket = db.execute("""SELECT quantity FROM ticket_inventory
                                    WHERE player=? AND ticket_type='steal' AND tier=?""",
                                 (winner_key, card[3])).fetchone()
             if not ticket or ticket[0] < 1:
                 db.rollback()
-                return f"You need a {card[3].upper()} Steal Ticket to target that card."
+                return f"You need a matching ticket: {self.render_ticket('steal', card[3])}."
             if ticket[0] == 1:
                 db.execute("""DELETE FROM ticket_inventory
                               WHERE player=? AND ticket_type='steal' AND tier=?""",
@@ -568,6 +572,11 @@ class CollectibleDrops:
                 db.execute("""UPDATE ticket_inventory SET quantity=quantity-1
                               WHERE player=? AND ticket_type='steal' AND tier=?""",
                            (winner_key, card[3]))
+            if owned_item is None:
+                self._remove_shield(db, loser_key, protected_item)
+                db.commit()
+                return (f"🛡 {loser} blocked {winner}'s steal. The shield and Steal Ticket were used.\n"
+                        f"{self.render_card(card)} stays with {loser}.")
             db.execute("""UPDATE collections SET quantity=quantity-1
                           WHERE player=? AND item=?""", (loser_key, owned_item))
             db.execute("""DELETE FROM collections
@@ -577,8 +586,7 @@ class CollectibleDrops:
                           ON CONFLICT(player,item) DO UPDATE SET quantity=quantity+1""",
                        (winner_key, card[1]))
             db.commit()
-        return (f"🎟 {winner} used a {card[3].upper()} Steal Ticket and took "
-                f"{card[4]} {card[1]} from {loser}.")
+        return f"🎟 {winner} stole one card from {loser}.\n{self.render_card(card)}"
 
     def steal_random_pet(self, loser, winner, max_tier):
         loser_key, winner_key = self._player(loser), self._player(winner)
@@ -624,7 +632,7 @@ class CollectibleDrops:
             return "Sacrifice cards must all have the same rarity."
         tier = chosen[0][3]
         if tier == "legendary":
-            return "Legendary cards cannot be sacrificed; protect their rarity."
+            return "★★★★★ cards cannot be sacrificed."
         target_tier = tier if len(chosen) == 2 else tuple(RARITY_WEIGHT)[RARITY_RANK[tier] + 1]
         consumed = {}
         for card in chosen:
@@ -642,7 +650,7 @@ class CollectibleDrops:
                                 (player, tier)).fetchone()
             if not ticket or ticket[0] < 1:
                 db.rollback()
-                return f"You need a {tier.upper()} Sacrifice Card for that exchange."
+                return f"You need a matching ticket: {self.render_ticket('sacrifice', tier)}."
             for item, amount in consumed.items():
                 row = db.execute("""SELECT quantity FROM collections
                                     WHERE player=? AND item=?""", (player, item)).fetchone()
@@ -677,17 +685,12 @@ class CollectibleDrops:
                           ON CONFLICT(player,item) DO UPDATE SET quantity=quantity+1""",
                        (player, reward[1]))
             db.commit()
-        return (f"⚒ Sacrificed {len(chosen)} {tier.upper()} cards and used your "
-                f"{tier.upper()} Sacrifice Card for one {target_tier.upper()} card.\n"
-                f"{self.render_card(reward)}")
+        return f"⚒ Sacrificed {len(chosen)} cards at {rank_stars(tier)}.\n{self.render_card(reward)}"
 
     def defend_card(self, username, reference):
         card = self.lookup_card(reference)
         if not card:
             return "Card not found. Use its card ID from !collection."
-        if card[3] == "common":
-            # Common cards can be protected with a common defense ticket.
-            pass
         player = self._player(username)
         with closing(sqlite3.connect(self.database_path)) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -703,7 +706,7 @@ class CollectibleDrops:
                                 (player, card[3])).fetchone()
             if not ticket or ticket[0] < 1:
                 db.rollback()
-                return f"You need a {card[3].upper()} Defense Ticket for this card."
+                return f"You need a matching ticket: {self.render_ticket('defend', card[3])}."
             if ticket[0] == 1:
                 db.execute("""DELETE FROM ticket_inventory WHERE player=? AND ticket_type='defend' AND tier=?""",
                            (player, card[3]))
@@ -715,7 +718,7 @@ class CollectibleDrops:
                           ON CONFLICT(player,item) DO UPDATE SET quantity=quantity+1""",
                        (player, card[1]))
             db.commit()
-        return f"🛡 {card[4]} {card[1]} is protected from steals."
+        return f"🛡 Protected against one steal.\n{self.render_card(card)}"
 
     def unprotect_card(self, username, reference):
         card = self.lookup_card(reference)
@@ -729,14 +732,16 @@ class CollectibleDrops:
             if not row:
                 db.rollback()
                 return "That card is not protected."
-            if row[0] <= 1:
-                db.execute("DELETE FROM protected_cards WHERE player=? AND item=?",
-                           (player, card[1]))
-            else:
-                db.execute("UPDATE protected_cards SET quantity=quantity-1 WHERE player=? AND item=?",
-                           (player, card[1]))
+            self._remove_shield(db, player, card[1])
             db.commit()
-        return f"Protection removed from {card[4]} {card[1]}."
+        return f"Protection removed.\n{self.render_card(card)}"
+
+    @staticmethod
+    def _remove_shield(db, player, item):
+        db.execute("""UPDATE protected_cards SET quantity=quantity-1
+                      WHERE player=? AND item=?""", (player, item))
+        db.execute("""DELETE FROM protected_cards
+                      WHERE player=? AND item=? AND quantity<=0""", (player, item))
 
     @staticmethod
     def lookup_card(reference):

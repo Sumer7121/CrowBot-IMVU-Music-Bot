@@ -30,7 +30,7 @@ class CardCatalogTests(unittest.TestCase):
             card = self.drops.active["card"]
             self.assertEqual(card[3], "rare")
             self.assertEqual(card[8], collection)
-            label = f"{card[4]} · {card[1]}"
+            label = f"{card[4]} · {card[1]} · ★★★"
             self.assertEqual(message.splitlines()[0], label)
             self.assertIn(label, self.drops.catch("Alice"))
             caught[collection] = label
@@ -41,15 +41,38 @@ class CardCatalogTests(unittest.TestCase):
                 self.assertNotIn(caught[other], listing)
 
     def test_exact_tier_ticket_can_steal_a_themed_card_by_number(self):
-        self.assertEqual(self.drops.render_ticket("steal", "legendary"), "Legendary Steal Ticket")
+        self.assertEqual(self.drops.render_ticket("steal", "legendary"), "Steal Ticket · ★★★★★")
         with sqlite3.connect(self.drops.database_path) as db:
             db.execute("INSERT INTO collections VALUES (?, ?, ?)", ("alice", "Moana", 1))
             db.execute("INSERT INTO ticket_inventory VALUES (?, ?, ?, ?)",
                        ("bob", "steal", "legendary", 1))
         self.assertIn("Moana", self.drops.steal_card("Bob", "Alice", "1112"))
-        self.assertIn("B1112 · Moana x1", self.drops.collection("Bob", collection="disney"))
+        self.assertIn("B1112 · Moana · ★★★★★ x1", self.drops.collection("Bob", collection="disney"))
         self.assertEqual(self.drops.ticket_counts("Bob"), {})
         self.assertIn("empty", self.drops.collection("Alice", collection="disney"))
+
+    def test_shield_blocks_one_matching_steal_and_is_consumed(self):
+        with sqlite3.connect(self.drops.database_path) as db:
+            db.execute("INSERT INTO collections VALUES (?, ?, ?)", ("alice", "Moana", 1))
+            db.execute("INSERT INTO ticket_inventory VALUES (?, ?, ?, ?)",
+                       ("alice", "defend", "legendary", 1))
+            db.execute("INSERT INTO ticket_inventory VALUES (?, ?, ?, ?)",
+                       ("bob", "steal", "rare", 1))
+        self.assertIn("Protected", self.drops.defend_card("Alice", "1112"))
+        self.assertIn("matching ticket", self.drops.steal_card("Bob", "Alice", "1112"))
+        self.assertIn("1 protected", self.drops.collection("Alice"))
+        with sqlite3.connect(self.drops.database_path) as db:
+            db.execute("INSERT INTO ticket_inventory VALUES (?, ?, ?, ?)",
+                       ("bob", "steal", "legendary", 2))
+        self.assertIn("blocked", self.drops.steal_card("Bob", "Alice", "1112"))
+        self.assertIn("B1112 · Moana · ★★★★★ x1", self.drops.collection("Alice"))
+        self.assertNotIn("protected", self.drops.collection("Alice"))
+        self.assertIn("empty", self.drops.collection("Bob"))
+        self.assertEqual(self.drops.ticket_counts("Bob"), {("steal", "legendary"): 1,
+                                                         ("steal", "rare"): 1})
+        self.assertIn("stole", self.drops.steal_card("Bob", "Alice", "1112"))
+        self.assertIn("B1112 · Moana", self.drops.collection("Bob"))
+
 
 
 class CardIdentityTests(unittest.TestCase):

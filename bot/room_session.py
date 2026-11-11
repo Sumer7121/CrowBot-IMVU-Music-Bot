@@ -205,6 +205,6 @@ class RoomSession:
         self.command_handler.actor_user_id = user_id
         # Owner is verified by account; appointed mods use their display name.
         if command in {"catch", "collection", "cats", "dogs", "pets", "steal",
-                       "defend", "unprotect", "sacrifice", "duel"}:
+                       "defend", "unprotect", "sacrifice", "duel", "drop", "petdrop", "c"}:
             return self.command_handler.handle(message, actor or username, card_player=card_player)
         return self.command_handler.handle(message, actor or username)

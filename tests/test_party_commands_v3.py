@@ -1,5 +1,6 @@
 """CrowBot V3 public party commands, including !tod <name>."""
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from bot.commands import CommandHandler
@@ -46,7 +47,6 @@ class PartyCommandTests(unittest.TestCase):
             ("!nhie", "NEVER HAVE I EVER"),
             ("!8ball will it rain", "CrowBot says"),
             ("!riddle", "RIDDLE"),
-            ("!duel Bob", "DUEL"),
         )
         for command, expected in commands:
             with self.subTest(command=command):
@@ -85,19 +85,25 @@ class PartyCommandTests(unittest.TestCase):
         self.handler.collectibles.spawn.return_value = (
             "✨ WILD CAT DROP! 🐱 Mochi [COMMON] Type !catch!"
         )
-        first = self.handler.handle("!petdrop", "Alice")
+        permissions = self.handler.room_permissions = SimpleNamespace(
+            owner="Alice", is_owner=lambda account: account == "Alice"
+        )
+        owner = self.handler.card_players.observe("Fancy Alice", permissions.owner)
+        self.assertIn("verified room owner", self.handler.handle("!drop disney", "Alice"))
+        first = self.handler.handle("!petdrop disney 3", "Fancy Alice", card_player=owner)
         self.assertIn("WILD CAT", first)
-        self.assertIn("manual pet drop", self.handler.handle("!petdrop", "Bob"))
+        self.assertIn("Next manual drop", self.handler.handle(
+            "!petdrop", "Fancy Alice", card_player=owner
+        ))
         self.handler.collectibles.spawn.assert_called_once()
 
     def test_drops_status_shows_next_automatic_spawn(self):
         self.handler.collectibles.active = None
         self.handler.collectibles.expired.return_value = False
         self.handler.next_auto_drop_at = __import__("time").monotonic() + 120
+        self.handler.collectibles.next_auto_drop_kind.return_value = "creature"
         message = self.handler.handle("!drops", "Alice")
-        self.assertIn("Auto pet drops are active", message)
-        self.assertIn("Next drop", message)
-        self.assertIn("!petdrop", message)
+        self.assertIn("Next creature drop", message)
 
     def test_stop_disables_autoplay(self):
         dj = MagicMock()
@@ -107,13 +113,60 @@ class PartyCommandTests(unittest.TestCase):
         dj.set_autoplay.assert_called_with(False)
         self.handler.music_controller.stop.assert_called()
 
-    def test_party_help_documents_new_commands(self):
-        text = self.handler.handle("!h f", "Alice")
-        for command in ("!tod", "!wyr", "!nhie", "!8ball"):
-            self.assertIn(command, text)
-        games = self.handler.handle("!h g", "Alice")
-        for command in ("!riddle", "!duel", "!quiz"):
-            self.assertIn(command, games)
+    def test_help_pages_keep_commands_on_separate_lines(self):
+        pages = {
+            "": ("help music", "help games", "help cards", "help fun", "help system"),
+            "music": ("p", "ytsearch", "q", "np", "djstatus", "help playback", "help dj"),
+            "playback": ("s", "pa", "r", "stop", "rm", "clear"),
+            "dj": ("dj", "autoplay", "language"),
+            "games": ("help connect4", "help tictactoe", "help trivia", "help arena", "rps", "spin", "top"),
+            "connect4": ("c4", "join", "drop", "board", "end4"),
+            "tictactoe": ("ttt", "accept", "move", "tttboard", "tttend"),
+            "trivia": ("quiz", "a", "riddle", "ra", "guess", "g"),
+            "arena": ("duel",),
+            "cards": ("drops", "catch", "collection", "rarities", "help tickets"),
+            "tickets": ("steal", "defend", "unprotect", "sacrifice"),
+            "fun": ("tod", "truth", "dare", "wyr", "nhie", "8ball", "roast", "j", "meme", "question"),
+            "system": ("ping", "whoami", "mods", "requestmod", "locks", "help admin", "help owner"),
+            "admin": ("lock", "unlock", "welcome", "welcometest"),
+            "owner": ("linkowner", "approvemod", "removemod", "petdrop"),
+        }
+        for prefix in ("!", "/"):
+            self.handler.set_prefix(prefix)
+            for page, commands in pages.items():
+                with self.subTest(prefix=prefix, page=page):
+                    response = self.handler.handle(f"{prefix}help {page}", "Alice")
+                    lines = response.splitlines()
+                    self.assertEqual(lines[1], "")
+                    entries = [line for line in lines if line.startswith(prefix)]
+                    for command in commands:
+                        self.assertTrue(any(
+                            line.startswith(f"{prefix}{command} ") for line in entries
+                        ), (command, response))
+                    for line in entries:
+                        syntax = line.split(" · ", 1)[0]
+                        self.assertIn(syntax[1:].split()[0], self.handler.commands)
+                        self.assertNotIn(prefix, syntax[1:])
+            self.assertEqual(self.handler.handle(f"{prefix}help pets", "Alice"),
+                             self.handler.handle(f"{prefix}help cards", "Alice"))
+
+    def test_steal_uses_exact_display_name_and_rejects_duplicates(self):
+        players = self.handler.card_players
+        alice = players.observe("Alice", "alice123")
+        target = players.observe("Princess Rose", "rose123")
+        self.handler.collectibles.steal_card.return_value = "success"
+        self.assertIn("must chat", self.handler.handle(
+            "!steal @rose123 B1112", "Alice", card_player=alice
+        ))
+        self.assertEqual("success", self.handler.handle(
+            "!steal @Princess Rose B1112", "Alice", card_player=alice
+        ))
+        self.handler.collectibles.steal_card.assert_called_once_with(alice, target, "B1112")
+        players.observe("Princess Rose", "other123")
+        self.assertIn("share that display name", self.handler.handle(
+            "!steal @Princess Rose B1112", "Alice", card_player=alice
+        ))
+        self.handler.collectibles.steal_card.assert_called_once()
 
 
 if __name__ == "__main__":
