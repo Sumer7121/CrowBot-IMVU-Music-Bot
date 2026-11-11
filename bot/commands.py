@@ -2422,7 +2422,7 @@ class CommandHandler(QObject):
         permissions = getattr(self, "room_permissions", None)
         if permissions is None or not permissions.owner:
             return "Set the verified room owner in the CrowBot app first."
-        account = self.card_player.account_username if self.card_player else ""
+        account = getattr(self, "actor_account_username", "")
         if not permissions.is_owner(account):
             return "🔒 Only the verified room owner can manually spawn drops."
         if self.collectibles.expired():
@@ -2497,7 +2497,7 @@ class CommandHandler(QObject):
     def hidden_card_catalog(self, arguments, username):
         """Owner-only, intentionally unlisted card catalog browser."""
         permissions = getattr(self, "room_permissions", None)
-        account = self.card_player.account_username if self.card_player else ""
+        account = getattr(self, "actor_account_username", "")
         if permissions is None or not permissions.is_owner(account):
             return "🔒 This hidden card catalog is owner-only."
 
@@ -2597,12 +2597,10 @@ class CommandHandler(QObject):
         return self.party_games.answer_riddle(username, " ".join(arguments))
 
     def _card_target(self, display_name):
-        matches = self.card_players.find_display(display_name)
-        if len(matches) > 1:
-            return None, "Several active players share that display name. Ask one to use a unique display name and chat again."
-        if not matches:
-            return None, f"{display_name} must chat in this room with a visible IMVU account."
-        return matches[0], None
+        player = self.card_players.find_display(display_name)
+        if player is None:
+            return None, f"{display_name} must chat in this room first."
+        return player, None
 
     def steal_collectible(self, arguments, username):
         """Use the target's display name and card number to transfer one card."""
@@ -2610,7 +2608,7 @@ class CommandHandler(QObject):
             return f"Use {self.prefix}steal @display-name <card-id>."
         if self.card_player is None:
             return None
-        display_name = " ".join(arguments[:-1]).strip().lstrip("@")
+        display_name = " ".join(arguments[:-1]).strip()
         target, error = self._card_target(display_name)
         if error:
             return error
@@ -2623,7 +2621,7 @@ class CommandHandler(QObject):
             return self.party_games.accept_duel(self.card_player, self.collectibles)
         if arguments and arguments[0].casefold() == "cancel":
             return self.party_games.cancel_duel(self.card_player)
-        name = " ".join(arguments).strip().lstrip("@")
+        name = " ".join(arguments).strip()
         if not name:
             return f"Use {self.prefix}duel @display-name."
         target, error = self._card_target(name)

@@ -76,30 +76,24 @@ class CardCatalogTests(unittest.TestCase):
 
 
 class CardIdentityTests(unittest.TestCase):
-    def test_renaming_keeps_inventory_and_spoofing_does_not_share_it(self):
+    def test_display_only_chat_can_open_existing_collection(self):
         from bot.card_players import RoomCardPlayers
 
         directory = self.enterContext(tempfile.TemporaryDirectory())
         drops = CollectibleDrops(Path(directory) / "cards.sqlite")
         players = RoomCardPlayers()
-        alice = players.observe("Princess", "alice42")
         drops.spawn(species="disney", tier="legendary")
-        drops.catch(alice)
-        spoof = players.observe("Princess", "bob42")
-        self.assertEqual(len(players.find_display("Princess")), 2)
-        self.assertIn("empty", drops.collection(spoof))
-        renamed = players.observe("New Princess", "ALICE42")
-        self.assertIn("B1112 · Moana", drops.collection(renamed))
-        self.assertEqual(players.find_display("Princess"), [spoof])
-        self.assertEqual(players.find_display("@new princess"), [renamed])
-        self.assertEqual(players.find_display("alice42"), [])
-        self.assertIsNone(players.observe("New Princess", ""))
+        drops.catch("Princess")
+        player = players.observe("PRINCESS")
+        self.assertIn("B1112 · Moana", drops.collection(player))
+        self.assertEqual(players.find_display("@princess"), player)
+        self.assertIn("empty", drops.collection(players.observe("New Princess")))
 
     def test_stale_display_names_expire(self):
         from bot.card_players import RoomCardPlayers
 
         now = [100.0]
         players = RoomCardPlayers(clock=lambda: now[0])
-        players.observe("Princess", "alice42")
+        players.observe("Princess")
         now[0] += 301
-        self.assertEqual(players.find_display("Princess"), [])
+        self.assertIsNone(players.find_display("Princess"))

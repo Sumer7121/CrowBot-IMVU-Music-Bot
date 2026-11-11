@@ -88,8 +88,9 @@ class PartyCommandTests(unittest.TestCase):
         permissions = self.handler.room_permissions = SimpleNamespace(
             owner="Alice", is_owner=lambda account: account == "Alice"
         )
-        owner = self.handler.card_players.observe("Fancy Alice", permissions.owner)
+        owner = self.handler.card_players.observe("Fancy Alice")
         self.assertIn("verified room owner", self.handler.handle("!drop disney", "Alice"))
+        self.handler.actor_account_username = permissions.owner
         first = self.handler.handle("!petdrop disney 3", "Fancy Alice", card_player=owner)
         self.assertIn("WILD CAT", first)
         self.assertIn("Next manual drop", self.handler.handle(
@@ -167,10 +168,10 @@ class PartyCommandTests(unittest.TestCase):
         self.assertIn("CLUE 1/3", self.handler.handle("clue", "Charlie"))
         self.assertIn("Round ended", self.handler.handle("!hangman end", "Charlie"))
 
-    def test_steal_uses_exact_display_name_and_rejects_duplicates(self):
+    def test_steal_uses_exact_display_name_without_account_metadata(self):
         players = self.handler.card_players
-        alice = players.observe("Alice", "alice123")
-        target = players.observe("Princess Rose", "rose123")
+        alice = players.observe("Alice")
+        target = players.observe("Princess Rose")
         self.handler.collectibles.steal_card.return_value = "success"
         self.assertIn("must chat", self.handler.handle(
             "!steal @rose123 B1112", "Alice", card_player=alice
@@ -179,11 +180,7 @@ class PartyCommandTests(unittest.TestCase):
             "!steal @Princess Rose B1112", "Alice", card_player=alice
         ))
         self.handler.collectibles.steal_card.assert_called_once_with(alice, target, "B1112")
-        players.observe("Princess Rose", "other123")
-        self.assertIn("share that display name", self.handler.handle(
-            "!steal @Princess Rose B1112", "Alice", card_player=alice
-        ))
-        self.handler.collectibles.steal_card.assert_called_once()
+
 
 
 if __name__ == "__main__":

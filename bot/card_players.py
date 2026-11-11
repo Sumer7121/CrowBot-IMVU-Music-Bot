@@ -1,20 +1,15 @@
-"""Verified card ownership and recent display names in a room."""
-import re
+"""Display names used for cards and recent room participants."""
 import time
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
 class CardPlayer:
-    account_username: str
     display_name: str
-    customer_id: str = ""
 
     @property
     def key(self):
-        if self.account_username:
-            return "imvu-account:" + self.account_username.casefold()
-        return "imvu-cid:" + self.customer_id
+        return self.display_name.casefold()
 
     def __str__(self):
         return self.display_name
@@ -26,26 +21,20 @@ class RoomCardPlayers:
         self.ttl = ttl
         self.recent = {}
 
-    def observe(self, display_name, account_username, customer_id=""):
+    def observe(self, display_name):
         display = str(display_name or "").strip()
-        account = str(account_username or "").strip().lstrip("@")
-        identity = str(customer_id or "").strip()
-        if not re.fullmatch(r"[1-9][0-9]{0,14}", identity):
-            identity = ""
-        if not display or not (account or identity):
+        if not display:
             return None
-        player = CardPlayer(account, display, identity)
+        player = CardPlayer(display)
         self._expire()
-        if account and identity:
-            self.recent.pop("imvu-cid:" + identity, None)
         self.recent[player.key] = (player, self.clock())
         return player
 
     def find_display(self, display_name):
-        query = str(display_name or "").strip().lstrip("@").casefold()
+        query = str(display_name or "").strip().removeprefix("@").casefold()
         self._expire()
-        return [player for player, _ in self.recent.values()
-                if player.display_name.lstrip("@").casefold() == query]
+        match = self.recent.get(query)
+        return match[0] if match else None
 
     def _expire(self):
         now = self.clock()

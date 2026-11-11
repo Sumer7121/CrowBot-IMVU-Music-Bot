@@ -1,6 +1,5 @@
 """Persistent collectible cards and tiered-ticket inventory."""
 import random
-import re
 import sqlite3
 import time
 from contextlib import closing
@@ -348,46 +347,8 @@ class CollectibleDrops:
             db.execute("""CREATE TABLE IF NOT EXISTS protected_cards (
                 player TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL,
                 PRIMARY KEY (player, item))""")
-            db.execute("""CREATE TABLE IF NOT EXISTS card_account_ids (
-                customer_id TEXT PRIMARY KEY, account_username TEXT NOT NULL)""")
             self._migrate_legacy_collections(db)
             db.commit()
-
-    def resolve_card_account(self, account_username, customer_id):
-        if not re.fullmatch(r"[1-9][0-9]{0,14}", customer_id):
-            return account_username
-        with closing(sqlite3.connect(self.database_path)) as db, db:
-            new_link = False
-            if account_username:
-                new_link = db.execute("""INSERT OR IGNORE INTO card_account_ids
-                    (customer_id, account_username) VALUES (?, ?)""",
-                           (customer_id, account_username)).rowcount == 1
-            linked = db.execute("""SELECT account_username FROM card_account_ids
-                WHERE customer_id = ?""", (customer_id,)).fetchone()
-            if not linked:
-                return ""
-            linked_account = linked[0]
-            if not account_username:
-                return linked_account
-            if linked_account.casefold() != account_username.casefold():
-                return account_username
-            if not new_link:
-                return linked_account
-
-            old_key = "imvu-cid:" + customer_id
-            new_key = "imvu-account:" + linked_account.casefold()
-            for table, columns in (
-                ("collections", "item"),
-                ("ticket_inventory", "ticket_type, tier"),
-                ("protected_cards", "item"),
-            ):
-                db.execute(f"""INSERT INTO {table} (player, {columns}, quantity)
-                    SELECT ?, {columns}, quantity FROM {table} WHERE player = ?
-                    ON CONFLICT (player, {columns})
-                    DO UPDATE SET quantity = quantity + excluded.quantity""",
-                           (new_key, old_key))
-                db.execute(f"DELETE FROM {table} WHERE player = ?", (old_key,))
-            return linked_account
 
     @staticmethod
     def _migrate_legacy_collections(db):

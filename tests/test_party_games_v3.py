@@ -70,11 +70,11 @@ class GameDeckTests(unittest.TestCase):
         cards = MagicMock()
         cards.has_eligible_pet.return_value = True
         cards.choose_owned_card.return_value = CATALOG[0]
-        alice = CardPlayer("alice123", "Alice")
-        bob = CardPlayer("bob123", "Bob")
-        self.assertIn("cannot duel yourself", games.duel(alice, CardPlayer("alice123", "Renamed"), cards))
+        alice = CardPlayer("Alice")
+        bob = CardPlayer("Bob")
+        self.assertIn("cannot duel yourself", games.duel(alice, CardPlayer("ALICE"), cards))
         self.assertIn("ARENA CHALLENGE", games.duel(alice, bob, cards))
-        self.assertIn("Only Bob", games.accept_duel(CardPlayer("impostor123", "Bob"), cards))
+        self.assertIn("Only Bob", games.accept_duel(CardPlayer("Charlie"), cards))
         with patch("bot.party_games.random.randint", side_effect=[5, 2]):
             self.assertIn("Alice wins", games.accept_duel(bob, cards))
         self.assertEqual(games.scores["alice"]["points"], 1)
