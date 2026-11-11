@@ -17,25 +17,23 @@ class Hangman:
         self.rng = rng if rng is not None else random.Random()
         self._remaining = []
         self.word_entry = None
-        self.starter = None
         self.guessed = set()
         self.letters = set()
         self.misses = 0
         self.clues_used = 0
 
-    def start(self, username, prefix="!"):
+    def start(self, prefix="!"):
         if self.word_entry is not None:
             return "A Hangman round is already running.\n" + self._board()
         if not self._remaining:
             self._remaining = list(WORDS)
             self.rng.shuffle(self._remaining)
         self.word_entry = self._remaining.pop()
-        self.starter = username.casefold()
         self.guessed.clear()
         self.letters.clear()
         self.misses = self.clues_used = 0
         return (
-            "🎯 HANGMAN\n\n" + self._board()
+            "🎯 ROOM HANGMAN\nEveryone can guess or ask for a clue.\n\n" + self._board()
             + f"\n\n{prefix}hm <letter or word>\n{prefix}clue · Reveal one of 3 clues"
         )
 
@@ -84,11 +82,9 @@ class Hangman:
         self.clues_used += 1
         return f"💡 CLUE {self.clues_used}/3\n{clue}"
 
-    def end(self, username):
+    def end(self):
         if self.word_entry is None:
             return "No Hangman round is running."
-        if username.casefold() != self.starter:
-            return "Only the player who started this round can end it."
         word = self.word_entry[0]
         self.word_entry = None
         return f"Round ended. The word was:\n{word}"

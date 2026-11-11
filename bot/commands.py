@@ -2242,9 +2242,9 @@ class CommandHandler(QObject):
 
     def hangman_command(self, arguments, username):
         if not arguments:
-            return self.hangman.start(username, self.prefix)
+            return self.hangman.start(self.prefix)
         if len(arguments) == 1 and arguments[0].casefold() == "end":
-            return self.hangman.end(username)
+            return self.hangman.end()
         return self.hangman.guess(username, " ".join(arguments), self.prefix)
 
     def hangman_command_clue(self, arguments, username):
@@ -2744,10 +2744,10 @@ class CommandHandler(QObject):
             ),
             "hangman": (
                 "🎯 HANGMAN", "",
-                "hangman · Start a word round",
+                "hangman · Start or show the room round",
                 "hm <letter or word> · Make a guess",
                 "clue · Reveal the next clue",
-                "hangman end · End your round",
+                "hangman end · End the room round",
             ),
             "arena": (
                 "⚔️ CARD ARENA", "",

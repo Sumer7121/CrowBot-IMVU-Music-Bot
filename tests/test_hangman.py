@@ -20,7 +20,7 @@ class HangmanTests(unittest.TestCase):
             self.assertIsNone(re.search(rf"\b{word}\b", definition, re.IGNORECASE))
 
     def test_clues_appear_individually_with_line_breaks(self):
-        self.game.start("Alice")
+        self.game.start()
         self.assertEqual(self.game.clue(), "💡 CLUE 1/3\nCategory: Music")
         self.assertEqual(self.game.clue(), "💡 CLUE 2/3\nA keyboard instrument.")
         self.assertEqual(self.game.clue(), "💡 CLUE 3/3\n5 letters. Starts with P.")
@@ -28,8 +28,8 @@ class HangmanTests(unittest.TestCase):
         self.assertEqual(self.game.misses, 0)
 
     def test_guesses_and_repeated_round_start(self):
-        self.assertIn("_ _ _ _ _\n", self.game.start("Alice"))
-        self.assertIn("already running", self.game.start("Bob"))
+        self.assertIn("_ _ _ _ _\n", self.game.start())
+        self.assertIn("already running", self.game.start())
         self.assertIn("p _ _ _ _", self.game.guess("Bob", "P"))
         self.assertIn("Misses 1/6", self.game.guess("Bob", "x"))
         self.assertIn("Misses 1/6", self.game.guess("Bob", "X"))
@@ -37,7 +37,7 @@ class HangmanTests(unittest.TestCase):
         self.assertIsNone(self.game.word_entry)
 
     def test_six_distinct_misses_reveal_the_answer(self):
-        self.game.start("Alice")
+        self.game.start()
         for guess in "bcdefg":
             reply = self.game.guess("Bob", guess)
         self.assertEqual(reply, "Game over! The word was:\npiano")
@@ -48,9 +48,9 @@ class HangmanTests(unittest.TestCase):
         other_room = Hangman(random.Random(8))
         seen = set()
         for _ in range(500):
-            game.start("Alice")
+            game.start()
             seen.add(game.word_entry[0])
-            game.end("Alice")
+            game.end()
         self.assertEqual(len(seen), 500)
         self.assertIsNone(other_room.word_entry)
-        self.assertIn("HANGMAN", game.start("Alice"))
+        self.assertIn("HANGMAN", game.start())

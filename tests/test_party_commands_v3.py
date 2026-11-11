@@ -159,6 +159,14 @@ class PartyCommandTests(unittest.TestCase):
         self.assertIn("CLUE 2/3\n", self.handler.handle("/clue", "Bob"))
         self.assertIn("CLUE 3/3\n", self.handler.handle("Clue", "Bob"))
 
+    def test_hangman_round_is_shared_across_players(self):
+        self.handler.hangman._remaining = [("piano", "Music", "A keyboard instrument.")]
+        self.assertIn("ROOM HANGMAN", self.handler.handle("!hangman", "Alice"))
+        self.assertIn("already running", self.handler.handle("!hangman", "Bob"))
+        self.assertIn("Correct", self.handler.handle("!hm p", "Bob"))
+        self.assertIn("CLUE 1/3", self.handler.handle("clue", "Charlie"))
+        self.assertIn("Round ended", self.handler.handle("!hangman end", "Charlie"))
+
     def test_steal_uses_exact_display_name_and_rejects_duplicates(self):
         players = self.handler.card_players
         alice = players.observe("Alice", "alice123")
