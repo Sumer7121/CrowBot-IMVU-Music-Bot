@@ -1,4 +1,5 @@
 """Verified card ownership and recent display names in a room."""
+import re
 import time
 from dataclasses import dataclass
 
@@ -7,10 +8,13 @@ from dataclasses import dataclass
 class CardPlayer:
     account_username: str
     display_name: str
+    customer_id: str = ""
 
     @property
     def key(self):
-        return "imvu-account:" + self.account_username.casefold()
+        if self.account_username:
+            return "imvu-account:" + self.account_username.casefold()
+        return "imvu-cid:" + self.customer_id
 
     def __str__(self):
         return self.display_name
@@ -22,13 +26,18 @@ class RoomCardPlayers:
         self.ttl = ttl
         self.recent = {}
 
-    def observe(self, display_name, account_username):
+    def observe(self, display_name, account_username, customer_id=""):
         display = str(display_name or "").strip()
         account = str(account_username or "").strip().lstrip("@")
-        if not display or not account:
+        identity = str(customer_id or "").strip()
+        if not re.fullmatch(r"[1-9][0-9]{0,14}", identity):
+            identity = ""
+        if not display or not (account or identity):
             return None
-        player = CardPlayer(account, display)
+        player = CardPlayer(account, display, identity)
         self._expire()
+        if account and identity:
+            self.recent.pop("imvu-cid:" + identity, None)
         self.recent[player.key] = (player, self.clock())
         return player
 

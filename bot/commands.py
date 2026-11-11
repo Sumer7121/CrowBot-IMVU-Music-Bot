@@ -2465,16 +2465,12 @@ class CommandHandler(QObject):
 
     def catch_collectible(self, arguments, username):
         if self.card_player is None:
-            return self.card_identity_required()
+            return None
         return self.collectibles.catch(self.card_player)
-
-    @staticmethod
-    def card_identity_required():
-        return "CrowBot needs your IMVU account username from chat to use your cards."
 
     def show_collection(self, arguments, username):
         if self.card_player is None:
-            return self.card_identity_required()
+            return None
         collection = arguments[0].casefold() if arguments else None
         if collection in THEMED_COLLECTIONS:
             arguments = arguments[1:]
@@ -2485,17 +2481,17 @@ class CommandHandler(QObject):
 
     def defend_collectible(self, arguments, username):
         if self.card_player is None:
-            return self.card_identity_required()
+            return None
         return self.collectibles.defend_card(self.card_player, " ".join(arguments))
 
     def sacrifice_collectible(self, arguments, username):
         if self.card_player is None:
-            return self.card_identity_required()
+            return None
         return self.collectibles.sacrifice_cards(self.card_player, arguments)
 
     def unprotect_collectible(self, arguments, username):
         if self.card_player is None:
-            return self.card_identity_required()
+            return None
         return self.collectibles.unprotect_card(self.card_player, " ".join(arguments))
 
     def hidden_card_catalog(self, arguments, username):
@@ -2613,7 +2609,7 @@ class CommandHandler(QObject):
         if len(arguments) < 2:
             return f"Use {self.prefix}steal @display-name <card-id>."
         if self.card_player is None:
-            return self.card_identity_required()
+            return None
         display_name = " ".join(arguments[:-1]).strip().lstrip("@")
         target, error = self._card_target(display_name)
         if error:
@@ -2622,7 +2618,7 @@ class CommandHandler(QObject):
 
     def duel_player(self, arguments, username):
         if self.card_player is None:
-            return self.card_identity_required()
+            return None
         if arguments and arguments[0].casefold() == "accept":
             return self.party_games.accept_duel(self.card_player, self.collectibles)
         if arguments and arguments[0].casefold() == "cancel":
