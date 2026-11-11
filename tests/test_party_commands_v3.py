@@ -119,10 +119,11 @@ class PartyCommandTests(unittest.TestCase):
             "music": ("p", "ytsearch", "q", "np", "djstatus", "help playback", "help dj"),
             "playback": ("s", "pa", "r", "stop", "rm", "clear"),
             "dj": ("dj", "autoplay", "language"),
-            "games": ("help connect4", "help tictactoe", "help trivia", "help arena", "rps", "spin", "top"),
+            "games": ("help connect4", "help tictactoe", "help trivia", "help arena", "help hangman", "rps", "spin", "top"),
             "connect4": ("c4", "join", "drop", "board", "end4"),
             "tictactoe": ("ttt", "accept", "move", "tttboard", "tttend"),
             "trivia": ("quiz", "a", "riddle", "ra", "guess", "g"),
+            "hangman": ("hangman", "hm", "clue"),
             "arena": ("duel",),
             "cards": ("drops", "catch", "collection", "rarities", "help tickets"),
             "tickets": ("steal", "defend", "unprotect", "sacrifice"),
@@ -149,6 +150,14 @@ class PartyCommandTests(unittest.TestCase):
                         self.assertNotIn(prefix, syntax[1:])
             self.assertEqual(self.handler.handle(f"{prefix}help pets", "Alice"),
                              self.handler.handle(f"{prefix}help cards", "Alice"))
+
+    def test_hangman_clues_work_with_or_without_prefix(self):
+        self.handler.set_prefix("/")
+        reply = self.handler.handle("/hangman", "Alice")
+        self.assertIn("/hm <letter or word>\n/clue", reply)
+        self.assertIn("CLUE 1/3\nCategory:", self.handler.handle("clue", "Bob"))
+        self.assertIn("CLUE 2/3\n", self.handler.handle("/clue", "Bob"))
+        self.assertIn("CLUE 3/3\n", self.handler.handle("Clue", "Bob"))
 
     def test_steal_uses_exact_display_name_and_rejects_duplicates(self):
         players = self.handler.card_players

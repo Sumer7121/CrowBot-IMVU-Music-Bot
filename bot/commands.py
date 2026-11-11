@@ -9,6 +9,7 @@ from music.resolver import MusicResolver
 from music.youtube_owned import get_shared_youtube_provider
 from bot.five_in_a_row import FiveInARow
 from bot.party_games import PartyGames
+from bot.hangman import Hangman
 from bot import party_prompts as prompts
 from bot.social_reactions import SocialReactions
 from bot.local_ai import LocalAIReplyWorker
@@ -233,6 +234,9 @@ class CommandHandler(QObject):
             "quiz": self.trivia_start,
             "a": self.trivia_answer,
             "guess": self.guess_start,
+            "hangman": self.hangman_command,
+            "hm": self.hangman_command,
+            "clue": self.hangman_command_clue,
             "g": self.guess_answer,
             "rps": self.rock_paper_scissors,
             "top": self.game_scores,
@@ -374,6 +378,7 @@ class CommandHandler(QObject):
         self.ttt_game = None
         self.five_game = FiveInARow()
         self.party_games = PartyGames()
+        self.hangman = Hangman()
         self.social = SocialReactions()
         self.collectibles = CollectibleDrops()
         self.card_players = RoomCardPlayers()
@@ -476,6 +481,8 @@ class CommandHandler(QObject):
         """Reply to direct CrowBot mentions and optionally react to room chat."""
         username = self._remember_user(username)
         message = str(message or "").strip()
+        if message.casefold() == "clue" and self.hangman.word_entry is not None:
+            return self.hangman.clue(self.prefix)
         fallback = self.social.mention(username, message, self.prefix)
         if fallback:
             if self.local_ai_enabled:
@@ -2233,6 +2240,16 @@ class CommandHandler(QObject):
     # QUICK PARTY GAMES
     # =========================================================
 
+    def hangman_command(self, arguments, username):
+        if not arguments:
+            return self.hangman.start(username, self.prefix)
+        if len(arguments) == 1 and arguments[0].casefold() == "end":
+            return self.hangman.end(username)
+        return self.hangman.guess(username, " ".join(arguments), self.prefix)
+
+    def hangman_command_clue(self, arguments, username):
+        return self.hangman.clue(self.prefix)
+
     def trivia_start(self, arguments, username):
         return self.party_games.start_trivia()
 
@@ -2694,7 +2711,8 @@ class CommandHandler(QObject):
                 "help connect4 · Connect Four",
                 "help tictactoe · Tic-tac-toe",
                 "help trivia · Trivia, riddles and number guessing",
-                "help arena · Card duels", "",
+                "help arena · Card duels",
+                "help hangman · Hangman", "",
                 "rps <rock|paper|scissors> · Play rock-paper-scissors",
                 "spin · Pick an active player",
                 "top · Show game scores",
@@ -2723,6 +2741,13 @@ class CommandHandler(QObject):
                 "ra <answer> · Answer the riddle", "",
                 "guess · Start a number round",
                 "g <number> · Make a guess",
+            ),
+            "hangman": (
+                "🎯 HANGMAN", "",
+                "hangman · Start a word round",
+                "hm <letter or word> · Make a guess",
+                "clue · Reveal the next clue",
+                "hangman end · End your round",
             ),
             "arena": (
                 "⚔️ CARD ARENA", "",

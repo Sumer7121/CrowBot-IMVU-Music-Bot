@@ -132,6 +132,8 @@ class RoomSession:
         prefix = self.command_handler.prefix
         account = self.permissions.resolve_account(account_username, user_id)
         card_player = self.command_handler.card_players.observe(username, account)
+        if message.casefold() == "clue" and self.command_handler.hangman.word_entry is not None:
+            message = prefix + "clue"
         if not message.startswith(prefix):
             return self.command_handler.handle(message, username)
 
