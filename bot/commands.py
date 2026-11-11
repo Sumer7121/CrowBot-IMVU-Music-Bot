@@ -12,7 +12,8 @@ from bot.party_games import PartyGames
 from bot import party_prompts as prompts
 from bot.social_reactions import SocialReactions
 from bot.local_ai import LocalAIReplyWorker
-from bot.collectibles import CollectibleDrops
+from bot.card_players import RoomCardPlayers
+from bot.collectibles import CARD_DROP_FILTERS, TICKET_TYPES, CollectibleDrops, THEMED_COLLECTIONS
 from config.settings import load_settings
 
 
@@ -371,6 +372,8 @@ class CommandHandler(QObject):
         self.party_games = PartyGames()
         self.social = SocialReactions()
         self.collectibles = CollectibleDrops()
+        self.card_players = RoomCardPlayers()
+        self.card_player = None
         ai_settings = load_settings()
         self.local_ai_enabled = bool(ai_settings.get("local_ai_enabled", False))
         self.ai_commentary_enabled = bool(ai_settings.get("ai_commentary_enabled", False))
@@ -419,6 +422,8 @@ class CommandHandler(QObject):
         self,
         message,
         username="Owner",
+        *,
+        card_player=None,
     ):
 
         if not message:
@@ -456,10 +461,12 @@ class CommandHandler(QObject):
 
         # All CrowBot commands are public room commands.
         # No DJ / Moderator / Owner role check is performed here.
-        return self.commands[command](
-            arguments,
-            username,
-        )
+        previous_player = self.card_player
+        self.card_player = card_player
+        try:
+            return self.commands[command](arguments, username)
+        finally:
+            self.card_player = previous_player
 
     def handle_room_chat(self, username, message):
         """Reply to direct CrowBot mentions and optionally react to room chat."""
@@ -2202,7 +2209,7 @@ class CommandHandler(QObject):
 
     def drop_command(self, arguments, username):
         """!drop N keeps its Connect Four move; pet options start a manual drop."""
-        pet_options = {"cat", "dog", "bird", "dinosaur", "dragon", "ticket", "steal", "defend", "sacrifice"}
+        pet_options = CARD_DROP_FILTERS | {"ticket", *TICKET_TYPES}
         if not arguments or arguments[0].casefold() in pet_options:
             return self.pet_drop_manual(arguments, username)
         return self.five_move(arguments, username)
@@ -2374,17 +2381,16 @@ class CommandHandler(QObject):
         species = None
         ticket_type = None
         tier = None
-        allowed_species = {"cat", "dog", "bird", "dinosaur", "dragon"}
         if arguments:
             option = arguments[0].casefold()
-            if option in allowed_species:
+            if option in CARD_DROP_FILTERS:
                 species = option
                 tier = arguments[1].casefold() if len(arguments) > 1 else None
-            elif option in {"ticket", "steal", "defend", "sacrifice"}:
+            elif option in {"ticket", *TICKET_TYPES}:
                 ticket_type = "random" if option == "ticket" else option
                 tier = arguments[1].casefold() if len(arguments) > 1 else None
             else:
-                return ("Use !drop [bird|dinosaur|dragon], !drop ticket, "
+                return ("Use !drop [bird|dinosaur|dragon|disney|barbie|kpop], !drop ticket, "
                         "!drop steal|defend|sacrifice [tier], or !drop 1-7.")
         if tier and tier not in {"common", "uncommon", "rare", "epic", "legendary"}:
             return "Tier must be common, uncommon, rare, epic, or legendary."
@@ -2403,9 +2409,11 @@ class CommandHandler(QObject):
         if self.last_pet_drop_at is not None and now - self.last_pet_drop_at < 180:
             remaining = int(180 - (now - self.last_pet_drop_at)) + 1
             return f"🐾 Next manual drop available in {remaining}s."
+        message = self.collectibles.spawn(species=species, ticket_type=ticket_type, tier=tier)
+        if message is None:
+            return "No card is available for that collection and tier."
         self.last_pet_drop_at = now
-        return (self.collectibles.spawn(species=species, ticket_type=ticket_type, tier=tier)
-                or "🐾 A drop is already active.")
+        return message
 
     def drop_status(self, arguments, username):
         """Current drop and time until this room's next automatic drop."""
@@ -2414,9 +2422,9 @@ class CommandHandler(QObject):
         if active:
             remaining = max(0, int(active["deadline"] - self.collectibles.clock()))
             if active["kind"] == "ticket":
-                return (f"🎟 WILD {active['tier'].upper()} "
-                        f"{active['ticket_type'].upper()} TICKET · {remaining}s left! "
-                        f"Type {self.prefix}catch.")
+                return self.collectibles.render_ticket(active["ticket_type"], active["tier"]) + (
+                    f" · {remaining}s left · Type {self.prefix}catch."
+                )
             card = active["card"]
             return self.collectibles.render_card(card) + (
                 f"\n{remaining}s left · Type {self.prefix}catch."
@@ -2432,20 +2440,39 @@ class CommandHandler(QObject):
                 "Each drop type follows its own timer.")
 
     def catch_collectible(self, arguments, username):
-        return self.collectibles.catch(username)
+        if self.card_player is None:
+            return self.card_identity_required()
+        return self.collectibles.catch(self.card_player)
+
+    @staticmethod
+    def card_identity_required():
+        return "CrowBot needs your IMVU account username from chat to use your cards."
 
     def show_collection(self, arguments, username):
+        if self.card_player is None:
+            return self.card_identity_required()
+        collection = arguments[0].casefold() if arguments else None
+        if collection in THEMED_COLLECTIONS:
+            arguments = arguments[1:]
+        else:
+            collection = None
         page = arguments[0] if arguments else 1
-        return self.collectibles.collection(username, page)
+        return self.collectibles.collection(self.card_player, page, collection=collection, prefix=self.prefix)
 
     def defend_collectible(self, arguments, username):
-        return self.collectibles.defend_card(username, " ".join(arguments))
+        if self.card_player is None:
+            return self.card_identity_required()
+        return self.collectibles.defend_card(self.card_player, " ".join(arguments))
 
     def sacrifice_collectible(self, arguments, username):
-        return self.collectibles.sacrifice_cards(username, arguments)
+        if self.card_player is None:
+            return self.card_identity_required()
+        return self.collectibles.sacrifice_cards(self.card_player, arguments)
 
     def unprotect_collectible(self, arguments, username):
-        return self.collectibles.unprotect_card(username, " ".join(arguments))
+        if self.card_player is None:
+            return self.card_identity_required()
+        return self.collectibles.unprotect_card(self.card_player, " ".join(arguments))
 
     def hidden_card_catalog(self, arguments, username):
         """Owner-only, intentionally unlisted creature-card catalog browser."""
@@ -2469,8 +2496,8 @@ class CommandHandler(QObject):
                     return f"No card named '{query}' was found. Use {self.prefix}c list to browse names."
                 choices = matches[:10]
                 return ("🔎 Matching cards (use the exact name to view):\n" +
-                        "\n".join(f"{item[1]} · {item[3].title()} · {item[4]}" for item in choices))
-            return self.collectibles.render_card(card, holder=username)
+                        "\n".join(self.collectibles.render_card(item) for item in choices))
+            return self.collectibles.render_card(card)
 
         key = str(username).casefold()
         pages = getattr(self, "_hidden_catalog_pages", None)
@@ -2497,7 +2524,7 @@ class CommandHandler(QObject):
         start = (page - 1) * page_size
         rows = CATALOG[start:start + page_size]
         listing = "\n".join(
-            f"{item[4]} · {item[1]} · {item[3].title()}" for item in rows
+            self.collectibles.render_card(item) for item in rows
         )
         return (f"🔐 PRIVATE BESTIARY · {len(CATALOG)} cards · page {page}/{total_pages}\n"
                 f"{listing}\n"
@@ -2507,8 +2534,13 @@ class CommandHandler(QObject):
 
     def pet_rarities(self, arguments, username):
         from bot.collectibles import CATALOG, RARITY_WEIGHT
+        if arguments:
+            card = self.collectibles.lookup_card(" ".join(arguments))
+            if not card:
+                return f"Card not found. Use {self.prefix}rarities <card-id>."
+            return f"{self.collectibles.render_card(card)} · {card[3].title()}"
         odds = " | ".join(f"{tier.upper()} {weight}%" for tier, weight in RARITY_WEIGHT.items())
-        return (f"🐾 {len(CATALOG)} original creature cards\n{odds}\n"
+        return (f"🐾 {len(CATALOG)} collectible cards\n{odds}\n"
                 "Tickets have matching tiers. Use !collection <page> to browse.")
 
     def question(self, arguments, username):
@@ -2543,38 +2575,40 @@ class CommandHandler(QObject):
         self._remember_user(username)
         return self.party_games.answer_riddle(username, " ".join(arguments))
 
+    def _card_target(self, display_name):
+        matches = self.card_players.find_display(display_name)
+        if len(matches) > 1:
+            return None, "Several active players share that display name. Ask one to use a unique display name and chat again."
+        if not matches:
+            return None, f"{display_name} must chat in this room with a visible IMVU account."
+        return matches[0], None
+
     def steal_collectible(self, arguments, username):
-        """Use a tier-matched ticket to steal one named card from a recently seen player."""
-        self._remember_user(username)
+        """Use the target's display name and card number to transfer one card."""
         if len(arguments) < 2:
-            return f"Use {self.prefix}steal @player <card-id>."
-        target_query = " ".join(arguments[:-1]).strip().lstrip("@")
-        card_id = arguments[-1].strip()
-        now = time.monotonic()
-        for key, last_seen in list(self.last_seen_users.items()):
-            if now - last_seen > self.spin_user_ttl_seconds:
-                self.last_seen_users.pop(key, None)
-                self.known_users.pop(key, None)
-        status, target = self._resolve_user(target_query)
-        if status == "multiple":
-            return "Several active players match: " + ", ".join(target)
-        if status != "ok":
-            return f"{target_query} must chat in this room before you can target them."
-        if target.casefold() == str(username).casefold():
-            return "You cannot steal from yourself."
-        last_seen = self.last_seen_users.get(target.casefold())
-        if last_seen is None or now - last_seen > self.spin_user_ttl_seconds:
-            return f"{target} is not currently active in this room."
-        return self.collectibles.steal_card(username, target, card_id)
+            return f"Use {self.prefix}steal @display-name <card-id>."
+        if self.card_player is None:
+            return self.card_identity_required()
+        display_name = " ".join(arguments[:-1]).strip().lstrip("@")
+        target, error = self._card_target(display_name)
+        if error:
+            return error
+        return self.collectibles.steal_card(self.card_player, target, arguments[-1])
 
     def duel_player(self, arguments, username):
-        self._remember_user(username)
+        if self.card_player is None:
+            return self.card_identity_required()
         if arguments and arguments[0].casefold() == "accept":
-            return self.party_games.accept_duel(username, self.collectibles)
+            return self.party_games.accept_duel(self.card_player, self.collectibles)
         if arguments and arguments[0].casefold() == "cancel":
-            return self.party_games.cancel_duel(username)
+            return self.party_games.cancel_duel(self.card_player)
         name = " ".join(arguments).strip().lstrip("@")
-        return self.party_games.duel(username, name, self.collectibles)
+        if not name:
+            return f"Use {self.prefix}duel @display-name."
+        target, error = self._card_target(name)
+        if error:
+            return error
+        return self.party_games.duel(self.card_player, target, self.collectibles)
 
     def spin_bottle(self, arguments, username):
         """Spin toward one randomly chosen observed room chatter."""
@@ -2665,10 +2699,10 @@ class CommandHandler(QObject):
                 "DROP & COLLECTION\n"
                 f"{p}drops  Show active drop or next drop\n"
                 f"{p}catch  Catch the active drop\n"
-                f"{p}collection [page]  Browse 4 cards per page\n"
-                f"{p}rarities  Show drop odds\n\n"
+                f"{p}collection [disney|barbie|kpop] [page]  Browse cards\n"
+                f"{p}rarities [card-id]  Show drop odds or a card’s rarity\n\n"
                 "DIRECT STEAL · NO ACCEPTANCE\n"
-                f"{p}steal @name <card-id>  Take that card instantly\n"
+                f"{p}steal @display-name <card-id>  Take that card instantly\n"
                 "Target must have chatted in this room in the last 5 minutes.\n"
                 "Use a Steal Ticket matching the card's exact rarity.\n"
                 "Protected cards cannot be taken. One ticket steals one copy.\n\n"

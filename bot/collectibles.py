@@ -1,9 +1,11 @@
-"""Persistent, text-card bestiary and tiered-ticket inventory."""
+"""Persistent collectible cards and tiered-ticket inventory."""
 import random
 import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
+
+from bot.card_players import CardPlayer
 
 LEGACY_PET_NAMES = {
     "cat": {
@@ -28,14 +30,13 @@ LEGACY_PET_NAMES = {
 
 RARITY_WEIGHT = {"common": 35, "uncommon": 40, "rare": 17, "epic": 7.5, "legendary": 0.5}
 RARITY_RANK = {name: i for i, name in enumerate(RARITY_WEIGHT)}
-RARITY_MARK = {"common": "·", "uncommon": "+", "rare": "*", "epic": "◆", "legendary": "★"}
-RARITY_DOT = {"common": "⚪", "uncommon": "🟢", "rare": "🔵", "epic": "🟣", "legendary": "🟡"}
-TICKET_TYPES = ("steal", "defend", "sacrifice")
+TICKET_LABELS = {"steal": "Steal Ticket", "defend": "Defense Ticket", "sacrifice": "Sacrifice Card"}
+TICKET_TYPES = tuple(TICKET_LABELS)
 TICKET_TYPE_WEIGHT = {"steal": 40, "defend": 40, "sacrifice": 20}
 TICKET_DROP_CHANCE = 0.10
 
 # Curated name stems and animal forms produce a stable, exactly 1,000-card
-# original bestiary. The creature silhouettes are ASCII/Unicode chat art.
+# original creature catalog.
 PREFIXES = (
     ("Water", "water", "Riptide", 0),
     ("Fire", "fire", "Cinder", 0),
@@ -136,113 +137,6 @@ SPECIES = (
 
 assert len(PREFIXES) == 20 and len(SPECIES) == 50
 
-RARITY_SAYINGS = {
-    "common": (
-        "{holder}, {card} says: 'Small wins still count. Keep going.'",
-        "A tiny omen follows {card}: good luck often arrives quietly.",
-        "{card} believes your next laugh is closer than you think, {holder}.",
-        "Plot twist: {card} thinks snacks solve most side quests.",
-        "The sun saved one warm little ray for {card} and its keeper.",
-        "A cheerful pawprint from {card} says today can surprise you.",
-        "Even {card} can carry a very uncommon good day.",
-        "{holder}, {card} dares you to make someone's day brighter.",
-    ),
-    "uncommon": (
-        "{card} picked your side, {holder}; may good luck follow its footprints.",
-        "A secret shortcut appears whenever {card} joins your party.",
-        "{holder}, {card} says your kindness is stronger than it looks.",
-        "The clever ones know: {card} is never ordinary for long.",
-        "Fortune favors the curious, and {card} has noticed you.",
-        "{card} keeps a spare bit of courage for rainy afternoons.",
-        "A good friend, a brave choice, and {card}: a fine little alliance.",
-        "{holder}, {card} predicts a pleasant surprise before sunset.",
-    ),
-    "rare": (
-        "FORTUNE: {card} sees a turning point just beyond the next hill.",
-        "UNO REVERSE omen: {card} turns a bad turn into your comeback.",
-        "{holder}, {card} keeps one lucky favor sealed beneath its sigil.",
-        "The moon wrote {card} into the margin of your best story.",
-        "{card} says: trust the quiet instinct that brought you this far.",
-        "A rare ally changes the odds; {card} already knows the move.",
-        "{holder}, {card} has hidden a little extra luck in your pocket.",
-        "The next twist belongs to {card}; fate can wait its turn.",
-    ),
-    "epic": (
-        "GOTHIC PROPHECY: {card} blooms where the midnight roses grow.",
-        "{card} says: 'Let the storm speak. I have survived louder things.'",
-        "A velvet-dark favor surrounds {card}; the night knows your name.",
-        "{holder}, {card} turns old heartbreak into a sharper kind of courage.",
-        "The shadows bow to {card}, but only kindness earns its trust.",
-        "EMO ANTHEM: {card} makes the rain sound like a victory song.",
-        "{card} carries a moonlit blessing for the one who keeps going.",
-        "The villain's plan meets {card}: one dramatic reverse card.",
-        "No crown lasts forever; {card} prefers the power of choice.",
-        "{holder}, {card} promises that even dark chapters can glow.",
-    ),
-    "legendary": (
-        "FATE REVERSED: {card} holds the final UNO REVERSE of the stars.",
-        "{card} needs no throne; the night itself makes room.",
-        "LEGENDARY FAVOR: {card} has chosen you for one impossible comeback.",
-        "The old gods fell silent when {card} opened its eyes.",
-        "{holder}, {card} says: your brave heart can change the ending.",
-        "Even the villain checks the shadows before crossing {card}.",
-        "A crown of comets follows {card}; destiny is only a suggestion.",
-        "The last page is blank. {card} is holding the pen.",
-        "{card} turns doom on its heel and walks away laughing.",
-        "One impossible favor waits in the wings with {card}.",
-    ),
-}
-_ART = {
-    "feline": (r" /\_/\\", r"( o.o )-<", r" / >*\\"),
-    "canine": (r" / \__/", r"( •ᴥ• )=>", r" /|  |\ "),
-    "bear": (r"  .--.", r" (o.o )", r" /|___|\ "),
-    "rabbit": (r" (\_/)", r" (o.o )", r" / >♡ "),
-    "forest": (r"  /\/\ ", r" ( •.• )", r"  /|\\ "),
-    "bird": (r"  .-.", r" (o )>", r" /|\\ "),
-    "dragon": (r"  /\_/\\", r"<( o.o )~~~~", r"  / >==<\\"),
-    "griffin": (r" \ \__/ /", r" ( ^.^ )>", r" /|  |\ "),
-    "phoenix": (r" \ .*/ ", r" ( >o< )", r" /~\_/~\ "),
-    "reptile": (r" __/\____", r"( o  .  )>", r" /_/ \_\ "),
-    "sea": (r"  .~~~~.", r" ( o.o )>", r"  ~~~~~ "),
-    "dinosaur": (r"   .---.", r" __/o.o \__", r"/_/\___/\\"),
-    "mermaid": (r"  .-=-.", r" (o.o)  ~~~", r" /(  )\\_/"),
-    "bat": (r" /\\_/\\", r"( •.• )><", r" /|___|\\ "),
-    "moth": (r" /\\  /\\", r"(  .-.  )", r"  /   \\  "),
-    "raccoon": (r"  .---.", r" (o.o)=|", r" /|___|\\ "),
-}
-CARD_FRAME_WIDTH = 58
-CARD_FRAME_INNER = CARD_FRAME_WIDTH - 2
-
-def _wrap_card_text(value):
-    words = str(value).split()
-    if not words:
-        return [""]
-    lines, line = [], ""
-    for word in words:
-        if line and len(line) + 1 + len(word) > CARD_FRAME_INNER:
-            lines.append(line)
-            line = word
-        else:
-            line = word if not line else line + " " + word
-    if line:
-        lines.append(line)
-    return lines
-
-def _render_card_frame(rows, rarity="common"):
-    dot = RARITY_DOT.get(rarity, "⚪")
-    # Colored dots decorate both ends; UTF-8 IMVU chat supports these glyphs.
-    top = "╭" + dot + "─" * 52 + dot + "╮"
-    bottom = "╰" + dot + "─" * 52 + dot + "╯"
-    body = []
-    for row in rows:
-        value = str(row)
-        # Keep short ASCII creature art exactly as drawn; wrap only long copy.
-        lines = [value] if len(value) <= CARD_FRAME_INNER else _wrap_card_text(value)
-        for line in lines:
-            line = line[:CARD_FRAME_INNER]
-            body.append("│" + line.ljust(CARD_FRAME_INNER) + "│")
-    return "\n".join([top, *body, bottom])
-
 def _card_rarity(base_tier, element_bonus, size):
     tiers = tuple(RARITY_WEIGHT)
     # Legends stay scarce: only naturally legendary species with the rarest
@@ -289,6 +183,59 @@ THEMED_CREATURES = (
     ("gloam_wolf", "Gloam Wolf", "🐺", "canine", "shadow", "Eclipse Howl", "rare", "large"),
 )
 
+# Card IDs are permanent. Assign a new ID when adding a card.
+THEMED_COLLECTIONS = {
+    "disney": ("Disney Princess", (
+        ("B1101", "Snow White", "uncommon"),
+        ("B1102", "Cinderella", "rare"),
+        ("B1103", "Aurora", "uncommon"),
+        ("B1104", "Ariel", "rare"),
+        ("B1105", "Belle", "rare"),
+        ("B1106", "Jasmine", "rare"),
+        ("B1107", "Pocahontas", "uncommon"),
+        ("B1108", "Mulan", "epic"),
+        ("B1109", "Tiana", "rare"),
+        ("B1110", "Rapunzel", "epic"),
+        ("B1111", "Merida", "uncommon"),
+        ("B1112", "Moana", "legendary"),
+        ("B1113", "Raya", "common"),
+    )),
+    "barbie": ("Barbie", (
+        ("B1201", "Classic Barbie", "uncommon"),
+        ("B1202", "Dreamhouse Barbie", "rare"),
+        ("B1203", "Malibu Barbie", "common"),
+        ("B1204", "Astronaut Barbie", "epic"),
+        ("B1205", "Ballerina Barbie", "rare"),
+        ("B1206", "Doctor Barbie", "uncommon"),
+        ("B1207", "Vet Barbie", "common"),
+        ("B1208", "Rock Star Barbie", "epic"),
+        ("B1209", "Mermaid Barbie", "legendary"),
+        ("B1210", "Fashion Designer Barbie", "rare"),
+        ("B1211", "Pilot Barbie", "uncommon"),
+        ("B1212", "Surfer Barbie", "common"),
+    )),
+    "kpop": ("K-pop Singers", (
+        ("B1301", "Jungkook", "legendary"),
+        ("B1302", "Jimin", "epic"),
+        ("B1303", "V (BTS)", "rare"),
+        ("B1304", "Jin", "uncommon"),
+        ("B1305", "RM", "uncommon"),
+        ("B1306", "SUGA", "rare"),
+        ("B1307", "j-hope", "uncommon"),
+        ("B1308", "Lisa", "epic"),
+        ("B1309", "Jennie", "epic"),
+        ("B1310", "Rosé", "rare"),
+        ("B1311", "Jisoo", "rare"),
+        ("B1312", "IU", "legendary"),
+        ("B1313", "Nayeon", "common"),
+        ("B1314", "Taeyeon", "common"),
+        ("B1315", "Baekhyun", "common"),
+    )),
+}
+
+
+CARD_DROP_FILTERS = {"cat", "dog", "bird", "dinosaur", "dragon", *THEMED_COLLECTIONS}
+
 def _creature_name(prefix, prefix_trait, animal, species_index, prefix_index):
     stems = NAME_STEMS[prefix]
     stem = stems[(species_index + prefix_index) % len(stems)]
@@ -332,6 +279,10 @@ def _build_catalog():
         power = min(99, rarity_power[rarity] + size_power[size] + ((index * 13) % 7))
         cards.append((key, name, emoji, rarity, f"B{index:04d}",
                       element, trait, power, family, size, name))
+    for key, (collection_name, entries) in THEMED_COLLECTIONS.items():
+        for card_id, name, rarity in entries:
+            cards.append((key, name, "", rarity, card_id, collection_name,
+                          "", rarity_power[rarity], key, "medium", name))
     return tuple(cards)
 
 CATALOG = _build_catalog()
@@ -344,7 +295,7 @@ CATALOG_BY_NAME = dict(CATALOG_BY_BASE_NAME)
 CATALOG_BY_NAME.update({card[1].casefold(): card for card in CATALOG})
 CATALOG_BY_ID = {card[4].casefold(): card for card in CATALOG}
 assert (len(CATALOG) == len({card[1].casefold() for card in CATALOG})
-        == len(CATALOG_BY_ID) == 1012)
+        == len(CATALOG_BY_ID))
 
 LEGACY_FAMILY = {"cat": "feline", "dog": "canine", "bird": "bird"}
 def _legacy_name_map():
@@ -408,6 +359,8 @@ class CollectibleDrops:
 
     @staticmethod
     def _player(username):
+        if isinstance(username, CardPlayer):
+            return username.key
         return str(username or "").strip().casefold()
 
     @staticmethod
@@ -465,16 +418,17 @@ class CollectibleDrops:
             return self.render_ticket(ticket_type, tier) + "\nType !catch to claim it! (90s)"
         if species == "ticket":
             return self.spawn(ticket_type="random", tier=tier)
-        if species and species not in {"cat", "dog", "bird", "dinosaur", "dragon"}:
+        if species and species not in CARD_DROP_FILTERS:
             return None
         if species is None and allow_random_ticket and self.rng.random() < TICKET_DROP_CHANCE:
             return self.spawn(ticket_type="random")
-        rarity = self.rng.choices(
-            list(RARITY_WEIGHT), weights=list(RARITY_WEIGHT.values()), k=1
-        )[0]
-        choices = [card for card in CATALOG
-                   if card[3] == rarity and
-                   (species is None or card[8] == species or card[0] == species)]
+        candidates = [card for card in CATALOG
+                      if species is None or species in (card[0], card[8])]
+        available_rarities = {card[3] for card in candidates}
+        if tier is None:
+            tiers = [name for name in RARITY_WEIGHT if name in available_rarities]
+            tier = self.rng.choices(tiers, weights=[RARITY_WEIGHT[name] for name in tiers], k=1)[0]
+        choices = [card for card in candidates if card[3] == tier]
         if not choices:
             return None
         card = self.rng.choice(choices)
@@ -482,81 +436,12 @@ class CollectibleDrops:
         return self.render_card(card) + "\nType !catch to claim it! (90s)"
 
     @staticmethod
-    def _sigil(card):
-        number = int(card[4][1:])
-        glyphs = ".:*+-=~^"
-        out = []
-        for _ in range(7):
-            number, digit = divmod(number, len(glyphs))
-            out.append(glyphs[digit])
-        return "".join(out[:4]) + " / " + "".join(out[4:])
-
-    @classmethod
-    def _fortune(cls, card, holder=None):
-        name = str(holder or "the next keeper").strip().lstrip("@") or "the next keeper"
-        seed = int(card[4][1:]) + sum(ord(ch) for ch in name.casefold())
-        sayings = RARITY_SAYINGS[card[3]]
-        saying = sayings[seed % len(sayings)]
-        return saying.format(holder="@" + name if holder else name, card=card[1])
-
-    @classmethod
-    def render_card(cls, card, quantity=1, holder=None):
-        # Short decorations avoid padded side borders in proportional IMVU chat.
-        import textwrap
-        mini_art = {
-            "feline": "(=^.^=)", "canine": "/^._.^\\", "bear": "ʕ•ᴥ•ʔ",
-            "rabbit": "(\\_/)", "forest": "(^.^)", "bird": "(o)>",
-            "dragon": "<^..^>", "griffin": "<^.^>", "phoenix": "<*v*>",
-            "reptile": "<o_o>", "sea": "><(((>", "dinosaur": "<o.o>",
-            "mermaid": "(o.o)~", "bat": "/\\^._.^/\\", "moth": "ƸӜƷ",
-            "raccoon": "(o.o)=",
-        }
-        rarity = card[3]
-        dot = RARITY_DOT.get(rarity, "⚪")
-        art = mini_art.get(card[8], "<^.^>")
-        saying = cls._fortune(card, holder)
-        def wrap(text):
-            return textwrap.fill(str(text), width=30, break_long_words=False,
-                                 break_on_hyphens=False)
-        lines = [
-            f"✦── {dot} {rarity.upper()} ──✦",
-            wrap(f"{card[2]} {card[1]}"),
-            f"{art} · {card[5].upper()}",
-            f"{card[4]} · POW {card[7]} · x{quantity}",
-            cls._sigil(card),
-            wrap("“" + saying + "”"),
-            "✦──────────────✦",
-        ]
-        return "\n".join(lines)
-
-    @classmethod
-    def render_compact(cls, card, quantity, holder=None):
-        return cls.render_card(card, quantity=quantity, holder=holder)
+    def render_card(card):
+        return f"{card[4]} · {card[1]}"
 
     @staticmethod
-    def render_ticket(ticket_type, tier, holder=None):
-        icons = {"steal": "⚔", "defend": "🛡", "sacrifice": "⚒"}
-        titles = {"steal": "STEAL", "defend": "DEFENSE", "sacrifice": "SACRIFICE"}
-        icon, title = icons[ticket_type], titles[ticket_type]
-        if ticket_type == "steal":
-            effect = f"Accepted duel can steal one unshielded card up to {tier.upper()}."
-            if tier != "legendary":
-                effect += " Legendary cards require a Legendary ticket."
-        elif ticket_type == "defend":
-            effect = f"Protect one {tier.upper()} creature with !defend <card-id>."
-        else:
-            next_tier = tuple(RARITY_WEIGHT)[RARITY_RANK[tier] + 1]
-            effect = (f"Trade 2 {tier.upper()} cards for a fresh {tier.upper()}, "
-                      f"or 3 for 1 {next_tier.upper()}.")
-        return (f"╭──── 🎟 {title} TICKET ────╮\n"
-                f"│ {icon} TIER: {tier.upper()} │\n"
-                f"│ .-========-.           │\n"
-                f"│ |  .  *  .  |           │\n"
-                f"│ '-========-'           │\n"
-                f"│ {effect}\n"
-                f"│ To: @{str(holder).lstrip('@') if holder else 'next catcher'}\n"
-                f"│ Fortune: May this ticket open a fair path.\n"
-                f"╰────────────────────────╯")
+    def render_ticket(ticket_type, tier):
+        return f"{tier.title()} {TICKET_LABELS[ticket_type]}"
 
     def catch(self, username):
         player = self._player(username)
@@ -576,14 +461,14 @@ class CollectibleDrops:
                               DO UPDATE SET quantity=quantity+1""",
                            (player, drop["ticket_type"], drop["tier"]))
                 db.commit()
-                return (self.render_ticket(drop["ticket_type"], drop["tier"], username)
+                return (self.render_ticket(drop["ticket_type"], drop["tier"])
                         + f"\n🎉 {username} caught it! See !collection for your tickets.")
             card = drop["card"]
             db.execute("""INSERT INTO collections (player,item,quantity) VALUES (?,?,1)
                           ON CONFLICT(player,item) DO UPDATE SET quantity=quantity+1""",
                        (player, card[1]))
             db.commit()
-        return f"🎉 {username} caught a creature card!\n{self.render_card(card, holder=username)}"
+        return f"🎉 {username} caught a card!\n{self.render_card(card)}"
 
     def ticket_counts(self, username):
         player = self._player(username)
@@ -794,7 +679,7 @@ class CollectibleDrops:
             db.commit()
         return (f"⚒ Sacrificed {len(chosen)} {tier.upper()} cards and used your "
                 f"{tier.upper()} Sacrifice Card for one {target_tier.upper()} card.\n"
-                f"{self.render_card(reward, holder=username)}")
+                f"{self.render_card(reward)}")
 
     def defend_card(self, username, reference):
         card = self.lookup_card(reference)
@@ -856,9 +741,11 @@ class CollectibleDrops:
     @staticmethod
     def lookup_card(reference):
         key = str(reference or "").strip().casefold()
+        if key.isascii() and key.isdecimal() and len(key) <= 4:
+            key = f"b{int(key):04d}"
         return CATALOG_BY_ID.get(key) or CATALOG_BY_NAME.get(key)
 
-    def collection(self, username, page=1):
+    def collection(self, username, page=1, collection=None, prefix="!"):
         player = self._player(username)
         with closing(sqlite3.connect(self.database_path)) as db:
             rows = db.execute("SELECT item,quantity FROM collections WHERE player=?",
@@ -870,6 +757,8 @@ class CollectibleDrops:
             ).fetchall())
         cards = [(CATALOG_BY_NAME[item.casefold()], qty, protected.get(item, 0))
                  for item, qty in rows if item.casefold() in CATALOG_BY_NAME and qty > 0]
+        if collection:
+            cards = [entry for entry in cards if entry[0][8] == collection]
         rank = RARITY_RANK
         cards.sort(key=lambda row: (rank[row[0][3]], row[0][1].casefold()))
         total = sum(qty for _, qty, _ in cards)
@@ -880,20 +769,22 @@ class CollectibleDrops:
             page = 1
         page = max(1, min(page, pages))
         ticket_summary = ", ".join(
-            f"{tier.title()} {kind}:{qty}" for kind, tier, qty in tickets
+            f"{self.render_ticket(kind, tier)} x{qty}" for kind, tier, qty in tickets if qty > 0
         ) or "none"
-        lines = [f"🎒 {username}'s bestiary · {total} cards · page {page}/{pages}",
-                 f"🎟 Tickets: {ticket_summary}"]
+        label = THEMED_COLLECTIONS[collection][0] if collection else "Collection"
+        lines = [f"{username} · {label} · {total} cards · page {page}/{pages}",
+                 f"Tickets: {ticket_summary}"]
         selected = cards[(page-1)*self.PAGE_SIZE:page*self.PAGE_SIZE]
         if not selected:
-            lines.append("No creature cards yet. Watch for a drop!")
+            lines.append("This collection is empty.")
         for card, qty, shielded in selected:
-            lines.extend((self.render_compact(card, qty, holder=username),
-                          f"Shielded copies: {shielded}"))
+            shield = f" · {shielded} protected" if shielded else ""
+            lines.append(f"{self.render_card(card)} x{qty}{shield}")
+        command = f"{prefix}collection" + (f" {collection}" if collection else "")
         if page < pages:
-            lines.append(f"Next: !collection {page+1}")
+            lines.append(f"Next: {command} {page+1}")
         if page > 1:
-            lines.append(f"Previous: !collection {page-1}")
+            lines.append(f"Previous: {command} {page-1}")
         return "\n".join(lines)
 
     def expired(self):

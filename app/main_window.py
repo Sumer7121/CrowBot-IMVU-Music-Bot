@@ -174,6 +174,7 @@ from app.users_window import UsersWindow
 
 
 from bot.commands import CommandHandler
+from bot.imvu_account_lookup import lookup_username
 from bot.room_session import RoomSession
 from bot.room_ids import normalize_room_id, make_room_url
 from app.multi_room_panel import MultiRoomPanel
@@ -702,7 +703,7 @@ class IMVUChatWorker(QThread):
 
 
 
-    message_received = Signal(str, str)
+    message_received = Signal(str, str, str)
 
     started_listening = Signal(int)
     existing_participants = Signal(object)
@@ -784,7 +785,9 @@ class IMVUChatWorker(QThread):
 
                     if username and chat_text:
 
-                        self.message_received.emit(username, chat_text)
+                        account = (message.get("account_username") or "").strip()
+                        account = account or lookup_username(message.get("user_id"))
+                        self.message_received.emit(username, chat_text, account)
 
 
 
@@ -859,8 +862,7 @@ class SecondaryRoomWorker(QThread):
                         (event.get("username") or "").strip(),
                         (event.get("message") or "").strip(),
                         ((event.get("account_username") or "").strip()
-                         or __import__("bot.imvu_account_lookup", fromlist=["lookup_username"])
-                            .lookup_username(event.get("user_id"))),
+                         or lookup_username(event.get("user_id"))),
                         (event.get("user_id") or event.get("chat_actor_id") or "").strip(),
                     )
         except Exception as error:
@@ -5346,7 +5348,7 @@ class MainWindow(QMainWindow):
         worker.deleteLater()
         self._refresh_rooms_ui()
 
-    def receive_secondary_room_chat(self, room_url, username, message):
+    def receive_secondary_room_chat(self, room_url, username, message, account_username="", user_id=""):
         if not username or not message:
             return
         self.log(f"MULTI-ROOM [{room_url}] {username}: {message}")
@@ -5355,7 +5357,7 @@ class MainWindow(QMainWindow):
             self.log(f"MULTI-ROOM: No session for {room_url}")
             return
         try:
-            response = session.process(username, message)
+            response = session.process(username, message, account_username=account_username, user_id=user_id)
         except Exception as error:
             self.log(f"MULTI-ROOM COMMAND ERROR [{room_url}]: {error}")
             return
@@ -5498,7 +5500,7 @@ class MainWindow(QMainWindow):
         finally:
             self._chat_reconnect_pending = False
 
-    def receive_live_imvu_chat(self, username, message):
+    def receive_live_imvu_chat(self, username, message, account_username=""):
         """
         Process a live IMVU chat message.
 
@@ -5556,10 +5558,8 @@ class MainWindow(QMainWindow):
         self._processing_live_imvu_chat = True
 
         try:
-            self.imvu_manager.receive_chat(
-                username,
-                message,
-            )
+            card_player = self.command_handler.card_players.observe(username, account_username)
+            self.imvu_manager.receive_chat(username, message, card_player=card_player)
         finally:
             self._processing_live_imvu_chat = False
 

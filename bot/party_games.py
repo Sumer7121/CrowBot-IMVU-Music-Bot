@@ -194,12 +194,16 @@ class PartyGames:
         points = self._award(username)
         return f"🧩 {username} solved it! +1 point (total: {points})."
 
+    @staticmethod
+    def _duelist_key(player):
+        return getattr(player, "key", None) or str(player or "").strip().lstrip("@").casefold()
+
     def duel(self, username, opponent, collectibles=None, tier=None):
-        challenger = str(username or "").strip()
-        other = str(opponent or "").strip().lstrip("@")
+        challenger = username
+        other = opponent
         if not other:
             return "⚔️ Use !duel @username to start a friendly creature arena match."
-        if other.casefold() == challenger.casefold():
+        if self._duelist_key(other) == self._duelist_key(challenger):
             return "⚔️ You cannot duel yourself!"
         if collectibles is None:
             return "Creature arena duels need the collection system to be active."
@@ -226,8 +230,7 @@ class PartyGames:
         if time.monotonic() >= challenge["expires"]:
             self.pending_duel = None
             return "⌛ The arena challenge expired."
-        player = str(username or "").strip()
-        if player.casefold() != challenge["opponent"].casefold():
+        if self._duelist_key(username) != self._duelist_key(challenge["opponent"]):
             return f"⚔️ Only {challenge['opponent']} can accept this duel."
         first = collectibles.choose_owned_card(challenge["challenger"])
         second = collectibles.choose_owned_card(challenge["opponent"])
@@ -240,7 +243,7 @@ class PartyGames:
             return (f"🤝 ARENA DRAW! {first[1]} ({first_score}) vs "
                     f"{second[1]} ({second_score}). No ticket or card changed hands.")
         winner = challenge["challenger"] if first_score > second_score else challenge["opponent"]
-        points = self._award(winner)
+        points = self._award(str(winner))
         return (f"⚔️ ARENA · {first[1]} +{first_roll} ({first_score}) vs "
                 f"{second[1]} +{second_roll} ({second_score}). "
                 f"🏆 {winner} wins +1 duel point (total {points})!")
@@ -249,9 +252,9 @@ class PartyGames:
         challenge = self.pending_duel
         if not challenge:
             return "⚔️ No creature duel is waiting."
-        player = str(username or "").strip().casefold()
-        if player not in {challenge["challenger"].casefold(),
-                          challenge["opponent"].casefold()}:
+        player = self._duelist_key(username)
+        if player not in {self._duelist_key(challenge["challenger"]),
+                          self._duelist_key(challenge["opponent"])}:
             return "🔒 Only duel participants can cancel this challenge."
         self.pending_duel = None
         return "⚔️ Duel challenge cancelled. No ticket was used."

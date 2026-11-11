@@ -130,6 +130,8 @@ class RoomSession:
         if not message or not username:
             return None
         prefix = self.command_handler.prefix
+        account = self.permissions.resolve_account(account_username, user_id)
+        card_player = self.command_handler.card_players.observe(username, account)
         if not message.startswith(prefix):
             return self.command_handler.handle(message, username)
 
@@ -158,7 +160,6 @@ class RoomSession:
             )
 
         if command == "requestmod":
-            account = self.permissions.resolve_account(account_username, user_id)
             display = _display_name(username)
             if self.permissions.is_owner(account):
                 return "👑 You are already the room owner."
@@ -178,7 +179,6 @@ class RoomSession:
                 " (valid for 15 minutes)."
             )
 
-        account = self.permissions.resolve_account(account_username, user_id)
         actor = self.permissions.resolve_actor(username, account_username, user_id)
         if not self.permissions.may_run(command, actor):
             if self.permissions.is_locked(command):
@@ -204,4 +204,7 @@ class RoomSession:
         self.command_handler.actor_account_username = account
         self.command_handler.actor_user_id = user_id
         # Owner is verified by account; appointed mods use their display name.
+        if command in {"catch", "collection", "cats", "dogs", "pets", "steal",
+                       "defend", "unprotect", "sacrifice", "duel"}:
+            return self.command_handler.handle(message, actor or username, card_player=card_player)
         return self.command_handler.handle(message, actor or username)

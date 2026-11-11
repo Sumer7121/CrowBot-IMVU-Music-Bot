@@ -1,50 +1,82 @@
-"""CrowBot V3 pets-only rarity and persistence checks."""
+"""Card catalog, display, and collection checks."""
 import random
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
-from bot.collectibles import CATALOG, CATALOG_BY_NAME, RARITY_WEIGHT, CollectibleDrops
+from bot.collectibles import CATALOG, CATALOG_BY_ID, THEMED_COLLECTIONS, CollectibleDrops
 
 
-class PetCatalogTests(unittest.TestCase):
-    def test_catalog_contains_100_plus_unique_cats_and_dogs(self):
-        self.assertGreaterEqual(len(CATALOG), 100)
-        self.assertEqual(len(CATALOG_BY_NAME), len(CATALOG))
-        self.assertEqual({item[0] for item in CATALOG}, {"cat", "dog", "bird"})
-        self.assertEqual({item[3] for item in CATALOG}, set(RARITY_WEIGHT))
-        self.assertEqual(sum(RARITY_WEIGHT.values()), 100)
+class CardCatalogTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.drops = CollectibleDrops(Path(directory) / "cards.sqlite", rng=random.Random(7))
 
-    def test_rarity_visible_in_collection_and_legacy_anime_hidden(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = str(Path(tmp) / "pets.sqlite")
-            drops = CollectibleDrops(database_path=db, rng=random.Random(1))
-            with sqlite3.connect(db) as conn:
-                conn.executemany(
-                    "INSERT INTO collections (player, item, quantity) VALUES (?, ?, ?)",
-                    [
-                        ("alice", "Stardust", 1),
-                        ("alice", "Thunderpaw", 2),
-                        ("alice", "Kira the Blade", 5),
-                    ],
-                )
-            response = drops.collection("Alice")
-            self.assertIn("Stardust [EPIC] x1", response)
-            self.assertIn("Thunderpaw [EPIC] x2", response)
-            self.assertNotIn("Kira", response)
+    def test_existing_card_ids_and_themed_ids_are_unique(self):
+        self.assertEqual(len(CATALOG), len(CATALOG_BY_ID))
+        self.assertEqual(len(CATALOG), len({card[1].casefold() for card in CATALOG}))
+        self.assertEqual([card[4] for card in CATALOG[:1012]],
+                         [f"B{number:04d}" for number in range(1, 1013)])
+        for collection, (_, entries) in THEMED_COLLECTIONS.items():
+            for card_id, name, tier in entries:
+                card = self.drops.lookup_card(card_id)
+                self.assertEqual((card[1], card[3], card[8]), (name, tier, collection))
 
-    def test_drop_species_is_never_anime(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            drops = CollectibleDrops(
-                database_path=str(Path(tmp) / "pets.sqlite"),
-                rng=random.Random(7),
-            )
-            for _ in range(20):
-                drops.spawn()
-                self.assertIn(drops.active[0][0], ("cat", "dog"))
-                drops.catch("Alice")
+    def test_themed_drops_can_be_caught_and_filtered(self):
+        caught = {}
+        for collection in THEMED_COLLECTIONS:
+            message = self.drops.spawn(species=collection, tier="rare")
+            card = self.drops.active["card"]
+            self.assertEqual(card[3], "rare")
+            self.assertEqual(card[8], collection)
+            label = f"{card[4]} · {card[1]}"
+            self.assertEqual(message.splitlines()[0], label)
+            self.assertIn(label, self.drops.catch("Alice"))
+            caught[collection] = label
+        for collection, label in caught.items():
+            listing = self.drops.collection("Alice", collection=collection)
+            self.assertIn(f"{label} x1", listing)
+            for other in set(caught) - {collection}:
+                self.assertNotIn(caught[other], listing)
+
+    def test_exact_tier_ticket_can_steal_a_themed_card_by_number(self):
+        self.assertEqual(self.drops.render_ticket("steal", "legendary"), "Legendary Steal Ticket")
+        with sqlite3.connect(self.drops.database_path) as db:
+            db.execute("INSERT INTO collections VALUES (?, ?, ?)", ("alice", "Moana", 1))
+            db.execute("INSERT INTO ticket_inventory VALUES (?, ?, ?, ?)",
+                       ("bob", "steal", "legendary", 1))
+        self.assertIn("Moana", self.drops.steal_card("Bob", "Alice", "1112"))
+        self.assertIn("B1112 · Moana x1", self.drops.collection("Bob", collection="disney"))
+        self.assertEqual(self.drops.ticket_counts("Bob"), {})
+        self.assertIn("empty", self.drops.collection("Alice", collection="disney"))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class CardIdentityTests(unittest.TestCase):
+    def test_renaming_keeps_inventory_and_spoofing_does_not_share_it(self):
+        from bot.card_players import RoomCardPlayers
+
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        drops = CollectibleDrops(Path(directory) / "cards.sqlite")
+        players = RoomCardPlayers()
+        alice = players.observe("Princess", "alice42")
+        drops.spawn(species="disney", tier="legendary")
+        drops.catch(alice)
+        spoof = players.observe("Princess", "bob42")
+        self.assertEqual(len(players.find_display("Princess")), 2)
+        self.assertIn("empty", drops.collection(spoof))
+        renamed = players.observe("New Princess", "ALICE42")
+        self.assertIn("B1112 · Moana", drops.collection(renamed))
+        self.assertEqual(players.find_display("Princess"), [spoof])
+        self.assertEqual(players.find_display("@new princess"), [renamed])
+        self.assertEqual(players.find_display("alice42"), [])
+        self.assertIsNone(players.observe("New Princess", ""))
+
+    def test_stale_display_names_expire(self):
+        from bot.card_players import RoomCardPlayers
+
+        now = [100.0]
+        players = RoomCardPlayers(clock=lambda: now[0])
+        players.observe("Princess", "alice42")
+        now[0] += 301
+        self.assertEqual(players.find_display("Princess"), [])
