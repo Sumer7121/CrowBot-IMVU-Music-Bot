@@ -17,7 +17,7 @@ class SocialReactionsTests(unittest.TestCase):
 
     def test_mention_and_cooldown(self):
         clock = [100.0]
-        social = SocialReactions(clock=lambda: clock[0])
+        social = SocialReactions(clock=lambda: clock[0], cooldown=30)
         self.assertIsNotNone(social.mention("Alex", "hey CrowBot"))
         self.assertIsNone(social.mention("Alex", "bot?"))
         clock[0] += 31

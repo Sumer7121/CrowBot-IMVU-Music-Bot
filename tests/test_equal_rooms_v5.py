@@ -37,7 +37,7 @@ class FakeOpen(QObject):
 class FakeMonitor(FakeOpen):
     ready = Signal(str)
     failed = Signal(str, str)
-    message_received = Signal(str, str, str, str)
+    message_received = Signal(str, str, str, str, str)
 
     def stop(self):
         self.running = False
@@ -175,12 +175,15 @@ class FakeCollectibles:
     def expired(self):
         return False
 
-    def spawn(self):
+    def next_auto_drop_delay_ms(self):
+        return 120_000
+
+    def spawn_scheduled_drop(self):
         if self.active is not None:
             return None
         self.spawn_count += 1
         self.active = True
-        return "✨ WILD CAT DROP! 🐱 Mochi [COMMON] Type !catch!"
+        return "B0001 · Mochi · ★\nType !catch to claim it! (90s)"
 
 
 class FakeSession:
@@ -344,7 +347,7 @@ class EqualRoomsTests(unittest.TestCase):
         self.window.send_bot_response_to_imvu.reset_mock()
         self.hub._spawn_room_drop("111-1", self.hub._epoch["111-1"])
         self.window.send_bot_response_to_imvu.assert_called_once_with(
-            "✨ WILD CAT DROP! 🐱 Mochi [COMMON] Type !catch!",
+            "B0001 · Mochi · ★\nType !catch to claim it! (90s)",
             room_url="https://www.imvu.com/next/chat/room-111-1/",
         )
         self.assertEqual(

@@ -1,7 +1,9 @@
 """CrowBot V3 game-deck and answer regression tests."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from bot.card_players import CardPlayer
+from bot.collectibles import CATALOG
 from bot.party_games import PartyGames
 from bot.party_prompts import (
     QUESTIONS, TOD_TRUTHS, TOD_DARES,
@@ -65,10 +67,17 @@ class GameDeckTests(unittest.TestCase):
 
     def test_duel_winner_and_self_duel(self):
         games = PartyGames()
+        cards = MagicMock()
+        cards.has_eligible_pet.return_value = True
+        cards.choose_owned_card.return_value = CATALOG[0]
+        alice = CardPlayer("alice123", "Alice")
+        bob = CardPlayer("bob123", "Bob")
+        self.assertIn("cannot duel yourself", games.duel(alice, CardPlayer("alice123", "Renamed"), cards))
+        self.assertIn("ARENA CHALLENGE", games.duel(alice, bob, cards))
+        self.assertIn("Only Bob", games.accept_duel(CardPlayer("impostor123", "Bob"), cards))
         with patch("bot.party_games.random.randint", side_effect=[5, 2]):
-            self.assertIn("Alice wins", games.duel("Alice", "Bob"))
+            self.assertIn("Alice wins", games.accept_duel(bob, cards))
         self.assertEqual(games.scores["alice"]["points"], 1)
-        self.assertIn("cannot duel yourself", games.duel("Alice", "alice"))
 
 
 if __name__ == "__main__":

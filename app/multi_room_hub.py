@@ -272,7 +272,7 @@ class MultiRoomHub(QObject):
         """All automatic chat responses require an explicit IMVU room URL."""
         if not self._current(room_id, epoch):
             return
-        clean = " ".join(str(message or "").split())
+        clean = str(message or "").strip()
         if not clean:
             return
         try:
