@@ -4,6 +4,7 @@ import time
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
+from bot.blackjack import Blackjack
 from database.users import UserManager
 from music.resolver import MusicResolver
 from music.youtube_owned import get_shared_youtube_provider
@@ -136,6 +137,7 @@ class CommandHandler(QObject):
         )
 
         self.prefix = prefix or "!"
+        self.blackjack_game = Blackjack()
 
         # -----------------------------------------------------
         # UNIFIED MUSIC RESOLVER
@@ -292,6 +294,16 @@ class CommandHandler(QObject):
             "d": self.dare,
             "tt": self.tic_tac_toe,
             "m": self.tic_tac_toe_move,
+            "blackjack": self.blackjack,
+            "bj": self.blackjack,
+            "hit": self.blackjack_hit,
+            "stand": self.blackjack_stand,
+            "double": self.blackjack_double,
+            "bjhand": self.blackjack_hand,
+            "bjquit": self.blackjack_quit,
+            "bjstats": self.blackjack_stats,
+            "bjtop": self.blackjack_top,
+
             "help": self.help,
             "ping": self.ping,
         }
@@ -2647,6 +2659,34 @@ class CommandHandler(QObject):
         target = random.choice(eligible)
         question = self.social.pick("questions", prompts.QUESTIONS)
         return f"🍾 SPIN THE BOTTLE\n🌀 Bottle points to @{target}!\n💬 {question}"
+
+    # =========================================================
+    # BLACKJACK (IMVU CHAT)
+    # =========================================================
+
+    def blackjack(self, arguments, username):
+        return self.blackjack_game.start(username, self.prefix)
+
+    def blackjack_hit(self, arguments, username):
+        return self.blackjack_game.hit(username, self.prefix)
+
+    def blackjack_stand(self, arguments, username):
+        return self.blackjack_game.stand(username, self.prefix)
+
+    def blackjack_double(self, arguments, username):
+        return self.blackjack_game.double(username, self.prefix)
+
+    def blackjack_hand(self, arguments, username):
+        return self.blackjack_game.hand(username, self.prefix)
+
+    def blackjack_quit(self, arguments, username):
+        return self.blackjack_game.quit(username, self.prefix)
+
+    def blackjack_stats(self, arguments, username):
+        return self.blackjack_game.player_stats(username)
+
+    def blackjack_top(self, arguments, username):
+        return self.blackjack_game.leaderboard()
 
     # =========================================================
     # HELP
