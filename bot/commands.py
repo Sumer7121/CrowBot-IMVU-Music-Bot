@@ -1,10 +1,12 @@
 from urllib.parse import urlparse
 import random
+import re
 import time
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from bot.blackjack import Blackjack
+from bot.fun_actions import FunActions
 from bot.coins import CoinWallet
 from database.users import UserManager
 from music.resolver import MusicResolver
@@ -140,6 +142,9 @@ class CommandHandler(QObject):
         self.prefix = prefix or "!"
         self.coin_wallet = CoinWallet()
         self.blackjack_game = Blackjack(wallet=self.coin_wallet)
+        self.fun_actions = FunActions()
+        self.bot_mood = "chill"
+        self._bot_mood_until = 0.0
 
         # -----------------------------------------------------
         # UNIFIED MUSIC RESOLVER
@@ -217,6 +222,27 @@ class CommandHandler(QObject):
             "dare": self.dare,
             "tod": self.truth_or_dare,
             "truthordare": self.truth_or_dare,
+
+            # Separate chat-only fun-actions menu; names stay free-form text.
+            "fun": self.fun_actions.help,
+            "actions": self.fun_actions.help,
+            "funactions": self.fun_actions.help,
+            "slap": self.fun_actions.slap,
+            "slapp": self.fun_actions.slap,
+            "thro": self.fun_actions.throw,
+            "throw": self.fun_actions.throw,
+            "kick": self.fun_actions.kick,
+            "oven": self.fun_actions.oven,
+            "industrialoven": self.fun_actions.oven,
+            "industrial-oven": self.fun_actions.oven,
+            "smash": self.fun_actions.smash,
+            "yeet": self.fun_actions.yeet,
+            "bonk": self.fun_actions.bonk,
+            "hug": self.fun_actions.hug,
+            "highfive": self.fun_actions.highfive,
+            "flirt": self.flirt_command,
+            "romance": self.romance_command,
+            "mood": self.mood_command,
 
             # Tic-Tac-Toe
             "ttt": self.tic_tac_toe,
@@ -503,9 +529,23 @@ class CommandHandler(QObject):
             return self.hangman.clue(self.prefix)
         fallback = self.social.mention(username, message, self.prefix)
         if fallback:
+            self._update_personality_from_message(message)
+            mood = self._current_personality_mood()
             if self.local_ai_enabled:
                 self._queue_local_ai_reply(username, message, "mention", fallback)
                 return None
+            if mood == "mad":
+                return self.social.pick("mood_mad", (
+                    "😤 That was rude. I'm choosing peace, but I'm keeping score.",
+                    "🧊 CrowBot is mildly offended. Try again with a little respect.",
+                    "😒 I can take a joke; that one needs a software update.",
+                ))
+            if mood == "flirty":
+                return self.social.pick("mood_flirty", (
+                    f"😏 Careful, {username}; keep that up and I'll save you the best seat.",
+                    f"🌹 {username}, I was going to play it cool. You made that difficult.",
+                    f"💌 {username}, you're making my tough-bot act crack.",
+                ))
             return fallback
 
         now = time.monotonic()
@@ -515,10 +555,54 @@ class CommandHandler(QObject):
             self._queue_local_ai_reply(username, message, "commentary")
         return None
 
+    def _set_personality_mood(self, mood, seconds=60):
+        self.bot_mood = str(mood or "chill")
+        self._bot_mood_until = time.monotonic() + max(0, seconds)
+
+    def _current_personality_mood(self):
+        if time.monotonic() >= self._bot_mood_until:
+            self.bot_mood = "chill"
+        return self.bot_mood
+
+    def _update_personality_from_message(self, message):
+        # Called only after an explicit CrowBot mention was recognized.
+        direct_text = self.social.addressed_text(message)
+        if direct_text is None:
+            return
+        text = direct_text.casefold()
+        if re.search(r"\b(you suck|you're stupid|you are stupid|shut up|idiot|useless|hate you|annoying)\b", text):
+            self._set_personality_mood("mad", 55)
+        elif re.search(r"\b(flirt|date me|cute|handsome|beautiful|love you|romance|sweetheart|crush)\b", text):
+            self._set_personality_mood("flirty", 90)
+        elif re.search(r"\b(sad|rough|bad day|tired|stressed|lonely|upset)\b", text):
+            self._set_personality_mood("supportive", 60)
+        elif re.search(r"\b(thanks|thank you|you're the best|you are the best|haha|lol)\b", text):
+            self._set_personality_mood("happy", 45)
+
+    def mood_command(self, arguments, username):
+        labels = {
+            "chill": "😎 chill and ready with a comeback",
+            "mad": "😤 playfully annoyed, but cooling off",
+            "flirty": "😏 confident with a soft spot",
+            "supportive": "🫶 protective and listening",
+            "happy": "✨ in a great mood",
+        }
+        mood = self._current_personality_mood()
+        return f"CrowBot mood: {labels.get(mood, labels['chill'])}."
+
+    def flirt_command(self, arguments, username):
+        self._set_personality_mood("flirty", 90)
+        return self.fun_actions.flirt(arguments, username)
+
+    def romance_command(self, arguments, username):
+        self._set_personality_mood("flirty", 120)
+        return self.fun_actions.romance(arguments, username)
+
     def _queue_local_ai_reply(self, username, message, mode, fallback=""):
         worker = LocalAIReplyWorker(
             username, message, self.local_ai_endpoint, self.local_ai_model,
             mode, fallback, tuple(self._ai_recent_replies),
+            self._current_personality_mood(),
         )
         worker.completed.connect(self._local_ai_reply_completed)
         worker.finished.connect(lambda current=worker: self._release_local_ai_worker(current))
@@ -2835,6 +2919,8 @@ class CommandHandler(QObject):
                 "j · Tell a joke",
                 "meme · Share a meme",
                 "question · Icebreaker",
+                "!fun · Dedicated fun-action menu",
+                "!mood · CrowBot's current mood",
             ),
             "system": (
                 "⚙️ ROOM TOOLS", "",
