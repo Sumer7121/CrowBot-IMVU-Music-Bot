@@ -12,7 +12,7 @@ In room chat, type `!fun` for the dedicated menu:
 - `!hug <name>` or `!highfive <name>`
 - `!flirt <name>` or `!romance <name>`
 
-Actions have randomized chat-only lines, missing-name prompts, self-target jokes, and a three-second per-user cooldown. Industrial-oven, smash, kick, throw, and other physical gags are imaginary cartoon scenes. They do not touch IMVU controls or moderation.
+Actions have randomized chat-only lines, missing-name prompts, self-target jokes, and a three-second per-user cooldown. The slap pool includes one dry-tub, unplugged industrial-toaster gag, and smash includes one cartoon industrial-oven bit. Physical gags do not touch IMVU controls or moderation. Names are accepted as free text exactly as typed; targets are not looked up in IMVU.
 
 ## Free local conversation and emotions
 
