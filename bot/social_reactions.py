@@ -59,7 +59,7 @@ REPLIES = (
 
 class SocialReactions:
     DIRECT_ADDRESS = re.compile(
-        r"^(?:hey\s+)?(?:@crowbot(?:\s+|[,!:?]\s*)|crowbot\s*[,!:?]\s*)(.*)$",
+        r"^(?:hey\s+)?(?:@crowbot(?:\s+|[,!:?]\s*|$)|crowbot(?:\s+|[,!:?]\s*|$))(.*)$",
         re.IGNORECASE,
     )
 
