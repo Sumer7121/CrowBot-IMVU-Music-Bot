@@ -11,7 +11,7 @@ class ConversationAssistant:
 
     # Only unmistakable direct address qualifies. A plain "bot" mention never does.
     DIRECT_ADDRESS = re.compile(
-        r"^(?:hey\s+)?@?crowbot\s*[,!:?]\s*(.*)$",
+        r"^(?:hey\s+)?(?:@crowbot(?:\s+|[,!:?]\s*)|crowbot\s*[,!:?]\s*)(.*)$",
         re.IGNORECASE,
     )
     ROMANCE_STARTERS = [
