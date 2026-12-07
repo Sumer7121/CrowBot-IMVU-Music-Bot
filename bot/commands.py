@@ -106,8 +106,7 @@ class CommandHandler(QObject):
         self.coin_wallet = CoinWallet()
         self.blackjack_game = Blackjack(wallet=self.coin_wallet)
         self.fun_actions = FunActions()
-        self.conversation = ConversationAssistant(self)
-        self.conversation.response_ready.connect(self.async_response.emit)
+        self.conversation = ConversationAssistant()
 
         # -----------------------------------------------------
         # UNIFIED MUSIC RESOLVER
@@ -182,6 +181,17 @@ class CommandHandler(QObject):
             "throw": self.fun_actions.throw,
             "kick": self.fun_actions.kick,
             "fun": self.fun_actions.help,
+            "oven": self.fun_actions.oven,
+            "industrialoven": self.fun_actions.oven,
+            "industrial-oven": self.fun_actions.oven,
+            "smash": self.fun_actions.smash,
+            "yeet": self.fun_actions.yeet,
+            "bonk": self.fun_actions.bonk,
+            "hug": self.fun_actions.hug,
+            "highfive": self.fun_actions.highfive,
+            "flirt": self.conversation.flirt,
+            "romance": self.conversation.romance,
+            "mood": self.conversation.mood_response,
 
             # Tic-Tac-Toe
             "ttt": self.tic_tac_toe,
@@ -2079,6 +2089,6 @@ class CommandHandler(QObject):
             f"{self.prefix}slap <name> | "
             f"{self.prefix}thro <name> | "
             f"{self.prefix}kick <name>\n"
-            "Address CrowBot directly to chat with the AI companion."
+            "Address CrowBot directly to chat, or wait for an occasional room-banter comment."
         )
 
