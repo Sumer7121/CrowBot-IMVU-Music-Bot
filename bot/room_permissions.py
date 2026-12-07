@@ -15,7 +15,7 @@ ALIASES = {
     "s": "skip", "pa": "pause", "r": "resume", "rm": "remove",
     "lang": "language", "dropstatus": "drops",
     "pets": "collection", "cats": "collection", "dogs": "collection",
-    "h": "help", "hm": "hangman", "actions": "fun", "funactions": "fun", "j": "joke", "tr": "truth", "d": "dare",
+    "h": "help", "hm": "hangman", "actions": "fun", "funactions": "fun", "slapp": "slap", "j": "joke", "tr": "truth", "d": "dare",
     "tt": "ttt", "m": "move", "g": "guess", "a": "quizanswer",
     "c4": "five", "fiveaccept": "join", "fiveboard": "board",
     "fivemove": "drop", "fiveend": "end4",
