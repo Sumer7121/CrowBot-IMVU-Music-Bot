@@ -18,6 +18,6 @@ Actions have randomized chat-only lines, missing-name prompts, self-target jokes
 
 Conversation uses local Python response templates. It makes no web/API calls, needs no API key, and has no model usage charges.
 
-CrowBot replies to direct address such as `CrowBot, how are you?` or `Hey CrowBot, flirt with me`. A plain mention of `bot` is ignored. It may occasionally join room banter after several messages and a cooldown, when it recognizes a greeting, music, laughter, a question, support, a win, or boredom cue. This is intentionally rate-limited.
+CrowBot replies to direct address such as `CrowBot, how are you?`, `Hey CrowBot, flirt with me`, or `@CrowBot tell me a joke`. A plain mention of `bot` is ignored. It may occasionally join room banter after several messages and a cooldown, when it recognizes a greeting, music, laughter, a question, support, a win, or boredom cue. This is intentionally rate-limited.
 
 The persona is cocky, quick-witted, and loyal, with a sweet side. It can become playfully annoyed for a short time when directly insulted, get flirty when the conversation turns romantic, and switch to supportive or happy responses based on the topic. Check the current state with `!mood`. Start clean romance roleplay with `!romance <name>`; scenes stay sweet and non-explicit.
