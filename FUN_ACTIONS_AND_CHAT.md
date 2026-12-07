@@ -1,32 +1,23 @@
-# CrowBot fun actions and conversation setup
+# CrowBot fun actions and personality setup
 
-## Fun actions
+## Separate fun-actions menu
 
-The command handler now accepts these room-chat commands:
+In room chat, type `!fun` for the dedicated menu:
 
-- `!slap <name>` or `!slapp <name>`
-- `!thro <name>` or `!throw <name>`
+- `!slap <name>` / `!slapp <name>`
+- `!thro <name>` / `!throw <name>`
 - `!kick <name>`
-- `!fun` to show the fun command list
+- `!oven <name>` / `!industrialoven <name>`
+- `!smash <name>`, `!yeet <name>`, or `!bonk <name>`
+- `!hug <name>` or `!highfive <name>`
+- `!flirt <name>` or `!romance <name>`
 
-Each action has 32 randomized chat-only variations, including special self-target responses. All users can run them. A three-second per-user cooldown prevents rapid repeats. Actions only send a chat line; `!kick` does not invoke room moderation or remove anyone. Each CommandHandler instance responds through its own connected room.
+Actions have randomized chat-only lines, missing-name prompts, self-target jokes, and a three-second per-user cooldown. Industrial-oven, smash, kick, throw, and other physical gags are imaginary cartoon scenes. They do not touch IMVU controls or moderation.
 
-## AI conversation
+## Free local conversation and emotions
 
-CrowBot replies when a room member addresses it, for example:
+Conversation uses local Python response templates. It makes no web/API calls, needs no API key, and has no model usage charges.
 
-- `CrowBot, what song should we play?`
-- `@CrowBot: tell us a joke`
-- `Crow, how is everyone doing?`
+CrowBot replies to direct address such as `CrowBot, how are you?` or `Hey CrowBot, flirt with me`. A plain mention of `bot` is ignored. It may occasionally join room banter after several messages and a cooldown, when it recognizes a greeting, music, laughter, a question, support, a win, or boredom cue. This is intentionally rate-limited.
 
-It does not answer unrelated messages. Replies use the OpenAI Responses API asynchronously, keep short per-user context in memory for the current run, and travel through the existing asynchronous IMVU reply signal. The conversation context is kept within the CommandHandler/room instance and is not written to disk.
-
-AI chat is optional and requires an API key. Set these environment variables before launching CrowBot on the computer that runs the bot:
-
-```powershell
-$env:OPENAI_API_KEY = "your-project-api-key"
-$env:CROWBOT_CHAT_MODEL = "gpt-4.1-mini"
-python main.py
-```
-
-Use a project API key from OpenAI Platform. Keep it in your environment; do not paste it into source code or commit it. API usage may incur charges. Restart CrowBot after changing environment variables. Without the key, addressed messages get a short setup notice and the chat model is not called.
+The persona is cocky, quick-witted, and loyal, with a sweet side. It can become playfully annoyed for a short time when directly insulted, get flirty when the conversation turns romantic, and switch to supportive or happy responses based on the topic. Check the current state with `!mood`. Start clean romance roleplay with `!romance <name>`; scenes stay sweet and non-explicit.
