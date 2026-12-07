@@ -112,7 +112,9 @@ class IMVUManager(QObject):
     def process_chat_command(
         self,
         username,
-        message
+        message,
+        *,
+        card_player=None,
     ):
 
         if not username or not message:
@@ -127,12 +129,10 @@ class IMVUManager(QObject):
 
             return None
 
-        response = (
-            self.command_handler.handle(
-                message,
-                username
-            )
-        )
+        if card_player is None:
+            response = self.command_handler.handle(message, username)
+        else:
+            response = self.command_handler.handle(message, username, card_player=card_player)
 
         if response is None:
 
@@ -241,7 +241,9 @@ class IMVUManager(QObject):
     def receive_chat(
         self,
         username,
-        message
+        message,
+        *,
+        card_player=None,
     ):
 
         if not username or not message:
@@ -256,10 +258,7 @@ class IMVUManager(QObject):
         )
 
         # Process the message as a bot command.
-        self.process_chat_command(
-            username,
-            message
-        )
+        self.process_chat_command(username, message, card_player=card_player)
 
     # =========================================================
     # ADAPTER EVENTS

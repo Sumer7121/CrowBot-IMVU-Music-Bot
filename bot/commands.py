@@ -1,13 +1,28 @@
 from urllib.parse import urlparse
 import random
+import re
+import time
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from bot.blackjack import Blackjack
+from bot.fun_actions import FunActions
 from bot.coins import CoinWallet
 from database.users import UserManager
 from music.resolver import MusicResolver
-from music.youtube_owned import YouTubeOwnedProvider
+from music.youtube_owned import get_shared_youtube_provider
+from bot.five_in_a_row import FiveInARow
+from bot.party_games import PartyGames
+from bot.hangman import Hangman
+from bot import party_prompts as prompts
+from bot.social_reactions import SocialReactions
+from bot.local_ai import LocalAIReplyWorker
+from bot.card_players import RoomCardPlayers
+from bot.collectibles import (
+    CARD_DROP_FILTERS, RARITY_WEIGHT, THEMED_COLLECTIONS, TICKET_TYPES,
+    CollectibleDrops, rank_stars,
+)
+from config.settings import load_settings
 
 
 # =============================================================
@@ -16,6 +31,7 @@ from music.youtube_owned import YouTubeOwnedProvider
 
 class MusicResolveWorker(QThread):
 
+    progress = Signal(str)
     resolved = Signal(str, str, object)
     failed = Signal(str, str, str)
 
@@ -25,12 +41,18 @@ class MusicResolveWorker(QThread):
         query,
         username,
         parent=None,
+        room_id="legacy",
+        session_key="legacy",
+        search_only=False,
     ):
         super().__init__(parent)
 
+        self.room_id = room_id
+        self.session_key = session_key
         self.resolver = resolver
         self.query = str(query or "").strip()
         self.username = str(username or "").strip()
+        self.search_only = search_only
 
     def run(self):
 
@@ -42,10 +64,27 @@ class MusicResolveWorker(QThread):
                 f"for {self.username}..."
             )
 
+            if self.search_only:
+                results = get_shared_youtube_provider().search_candidates(
+                    self.query, limit=5, cancel_check=self.isInterruptionRequested
+                )
+                if not self.isInterruptionRequested():
+                    self.resolved.emit(self.username, self.query, {"search_results": results})
+                return
+
             result = self.resolver.resolve(
-                self.query,
-                requested_by=self.username,
+                self.query, requested_by=self.username,
+                room_id=self.room_id, session_key=self.session_key,
+                cancel_check=self.isInterruptionRequested,
+                progress_callback=self.progress.emit,
             )
+            if self.isInterruptionRequested():
+                path = (result or {}).get("temporary_file")
+                if path:
+                    get_shared_youtube_provider().release_room_track(
+                        path, self.room_id, self.session_key
+                    )
+                return
 
             if not result:
                 self.failed.emit(
@@ -103,6 +142,9 @@ class CommandHandler(QObject):
         self.prefix = prefix or "!"
         self.coin_wallet = CoinWallet()
         self.blackjack_game = Blackjack(wallet=self.coin_wallet)
+        self.fun_actions = FunActions()
+        self.bot_mood = "chill"
+        self._bot_mood_until = 0.0
 
         # -----------------------------------------------------
         # UNIFIED MUSIC RESOLVER
@@ -111,12 +153,14 @@ class CommandHandler(QObject):
         self.music_resolver = MusicResolver(
             timeout=10,
         )
+        # Set by RoomSession. Each IMVU room has its own AutoDJ.
+        self.dj_controller = None
 
         # -----------------------------------------------------
         # YOUTUBE SEARCH PROVIDER
         # -----------------------------------------------------
 
-        self.youtube_search = YouTubeOwnedProvider()
+        self.youtube_search = get_shared_youtube_provider()
 
         # -----------------------------------------------------
         # FIFO MUSIC PREPARATION
@@ -144,6 +188,10 @@ class CommandHandler(QObject):
         #
         self.music_prepare_queue = []
         self.active_music_worker = None
+        self.room_id = "legacy"
+        self.room_session = "legacy"
+        self._music_shutting_down = False
+        self._active_music_cancelled = False
 
         # -----------------------------------------------------
         # COMMANDS
@@ -151,6 +199,11 @@ class CommandHandler(QObject):
 
         self.commands = {
             "play": self.play,
+            "dj": self.artist_dj,
+            "autoplay": self.autoplay,
+            "language": self.music_language,
+            "lang": self.music_language,
+            "djstatus": self.dj_status,
             "ytsearch": self.ytsearch,
             "queue": self.show_queue,
             "nowplaying": self.now_playing,
@@ -170,6 +223,27 @@ class CommandHandler(QObject):
             "tod": self.truth_or_dare,
             "truthordare": self.truth_or_dare,
 
+            # Separate chat-only fun-actions menu; names stay free-form text.
+            "fun": self.fun_actions.help,
+            "actions": self.fun_actions.help,
+            "funactions": self.fun_actions.help,
+            "slap": self.fun_actions.slap,
+            "slapp": self.fun_actions.slap,
+            "thro": self.fun_actions.throw,
+            "throw": self.fun_actions.throw,
+            "kick": self.fun_actions.kick,
+            "oven": self.fun_actions.oven,
+            "industrialoven": self.fun_actions.oven,
+            "industrial-oven": self.fun_actions.oven,
+            "smash": self.fun_actions.smash,
+            "yeet": self.fun_actions.yeet,
+            "bonk": self.fun_actions.bonk,
+            "hug": self.fun_actions.hug,
+            "highfive": self.fun_actions.highfive,
+            "flirt": self.flirt_command,
+            "romance": self.romance_command,
+            "mood": self.mood_command,
+
             # Tic-Tac-Toe
             "ttt": self.tic_tac_toe,
             "accept": self.accept_tic_tac_toe,
@@ -177,6 +251,77 @@ class CommandHandler(QObject):
             "tttboard": self.tic_tac_toe_board,
             "tttend": self.tic_tac_toe_end,
 
+            "c4": self.five_start,
+            "join": self.five_accept,
+            "drop": self.drop_command,
+            "board": self.five_board,
+            "end4": self.five_end,
+            "five": self.five_start,
+            "fiveaccept": self.five_accept,
+            "fivemove": self.five_move,
+            "fiveboard": self.five_board,
+            "fiveend": self.five_end,
+            "quiz": self.trivia_start,
+            "a": self.trivia_answer,
+            "guess": self.guess_start,
+            "hangman": self.hangman_command,
+            "hm": self.hangman_command,
+            "clue": self.hangman_command_clue,
+            "g": self.guess_answer,
+            "rps": self.rock_paper_scissors,
+            "top": self.game_scores,
+            "catch": self.catch_collectible,
+            "petdrop": self.pet_drop_manual,
+            "defend": self.defend_collectible,
+            "steal": self.steal_collectible,
+            "sacrifice": self.sacrifice_collectible,
+            "unprotect": self.unprotect_collectible,
+            "lock": self.lock_command,
+            "unlock": self.unlock_command,
+            "locks": self.list_locked_commands,
+            "mods": self.list_mods,
+            "whoami": self.whoami,
+            "linkowner": self.owner_link_help,
+            "requestmod": self.request_mod_help,
+            "approvemod": self.approve_mod,
+            "removemod": self.remove_mod,
+            "welcome": self.configure_welcome,
+            "welcometest": self.preview_welcome,
+            "drops": self.drop_status,
+            "dropstatus": self.drop_status,
+            "collection": self.show_collection,
+            "cats": self.show_collection,
+            "dogs": self.show_collection,
+            "pets": self.show_collection,
+            "c": self.hidden_card_catalog,  # Owner-only utility; intentionally omitted from help menus.
+            "rarities": self.pet_rarities,
+            "spin": self.spin_bottle,
+            "question": self.question,
+            "questions": self.question,
+            "wyr": self.would_you_rather,
+            "wouldyourather": self.would_you_rather,
+            "nhie": self.never_have_i_ever,
+            "neverhaveiever": self.never_have_i_ever,
+            "8ball": self.magic_eight_ball,
+            "riddle": self.riddle_start,
+            "ra": self.riddle_answer,
+            "duel": self.duel_player,
+            "qotd": self.question,
+            "h": self.help,
+            "p": self.play,
+            "q": self.show_queue,
+            "s": self.skip,
+            "pa": self.pause,
+            "r": self.resume,
+            "rm": self.remove,
+            "j": self.joke,
+            "joke18": self.adult_joke,
+            "meme": self.meme,
+            "memes": self.meme,
+            "tr": self.truth,
+            "d": self.dare,
+            "tt": self.tic_tac_toe,
+            "m": self.tic_tac_toe_move,
             "blackjack": self.blackjack,
             "bj": self.blackjack,
             "hit": self.blackjack_hit,
@@ -192,6 +337,7 @@ class CommandHandler(QObject):
             "baltop": self.richlist,
 
             "help": self.help,
+            "ping": self.ping,
         }
 
         # -----------------------------------------------------
@@ -274,6 +420,26 @@ class CommandHandler(QObject):
         # a single IMVU room/session.
         self.ttt_pending = None
         self.ttt_game = None
+        self.five_game = FiveInARow()
+        self.party_games = PartyGames()
+        self.hangman = Hangman()
+        self.social = SocialReactions()
+        self.collectibles = CollectibleDrops()
+        self.card_players = RoomCardPlayers()
+        self.card_player = None
+        ai_settings = load_settings()
+        self.local_ai_enabled = bool(ai_settings.get("local_ai_enabled", False))
+        self.ai_commentary_enabled = bool(ai_settings.get("ai_commentary_enabled", False))
+        self.local_ai_endpoint = ai_settings.get(
+            "local_ai_endpoint", "http://127.0.0.1:11434"
+        )
+        self.local_ai_model = ai_settings.get("local_ai_model", "auto")
+        self._local_ai_workers = set()
+        self._ai_recent_replies = []
+        self._next_ai_commentary_at = 0.0
+        self.last_pet_drop_at = None
+        self.next_auto_drop_at = None
+        self.adult_jokes = False
 
         # -----------------------------------------------------
         # OBSERVED IMVU USERS
@@ -285,6 +451,8 @@ class CommandHandler(QObject):
         # key   = lowercase username
         # value = original IMVU username/capitalization
         self.known_users = {}
+        self.last_seen_users = {}
+        self.spin_user_ttl_seconds = 300
 
 # =========================================================
     # PREFIX
@@ -307,6 +475,8 @@ class CommandHandler(QObject):
         self,
         message,
         username="Owner",
+        *,
+        card_player=None,
     ):
 
         if not message:
@@ -317,7 +487,7 @@ class CommandHandler(QObject):
         if not message.startswith(
             self.prefix
         ):
-            return None
+            return self.handle_room_chat(username, message)
 
         command_text = (
             message[len(self.prefix):]
@@ -344,10 +514,116 @@ class CommandHandler(QObject):
 
         # All CrowBot commands are public room commands.
         # No DJ / Moderator / Owner role check is performed here.
-        return self.commands[command](
-            arguments,
-            username,
+        previous_player = self.card_player
+        self.card_player = card_player
+        try:
+            return self.commands[command](arguments, username)
+        finally:
+            self.card_player = previous_player
+
+    def handle_room_chat(self, username, message):
+        """Reply to direct CrowBot mentions and optionally react to room chat."""
+        username = self._remember_user(username)
+        message = str(message or "").strip()
+        if message.casefold() == "clue" and self.hangman.word_entry is not None:
+            return self.hangman.clue(self.prefix)
+        fallback = self.social.mention(username, message, self.prefix)
+        if fallback:
+            self._update_personality_from_message(message)
+            mood = self._current_personality_mood()
+            if self.local_ai_enabled:
+                self._queue_local_ai_reply(username, message, "mention", fallback)
+                return None
+            if mood == "mad":
+                return self.social.pick("mood_mad", (
+                    "😤 That was rude. I'm choosing peace, but I'm keeping score.",
+                    "🧊 CrowBot is mildly offended. Try again with a little respect.",
+                    "😒 I can take a joke; that one needs a software update.",
+                ))
+            if mood == "flirty":
+                return self.social.pick("mood_flirty", (
+                    f"😏 Careful, {username}; keep that up and I'll save you the best seat.",
+                    f"🌹 {username}, I was going to play it cool. You made that difficult.",
+                    f"💌 {username}, you're making my tough-bot act crack.",
+                ))
+            return fallback
+
+        now = time.monotonic()
+        if (self.local_ai_enabled and self.ai_commentary_enabled
+                and now >= self._next_ai_commentary_at):
+            self._next_ai_commentary_at = now + 90
+            self._queue_local_ai_reply(username, message, "commentary")
+        return None
+
+    def _set_personality_mood(self, mood, seconds=60):
+        self.bot_mood = str(mood or "chill")
+        self._bot_mood_until = time.monotonic() + max(0, seconds)
+
+    def _current_personality_mood(self):
+        if time.monotonic() >= self._bot_mood_until:
+            self.bot_mood = "chill"
+        return self.bot_mood
+
+    def _update_personality_from_message(self, message):
+        # Called only after an explicit CrowBot mention was recognized.
+        direct_text = self.social.addressed_text(message)
+        if direct_text is None:
+            return
+        text = direct_text.casefold()
+        if re.search(r"\b(you suck|you're stupid|you are stupid|shut up|idiot|useless|hate you|annoying)\b", text):
+            self._set_personality_mood("mad", 55)
+        elif re.search(r"\b(flirt|date me|cute|handsome|beautiful|love you|romance|sweetheart|crush)\b", text):
+            self._set_personality_mood("flirty", 90)
+        elif re.search(r"\b(sad|rough|bad day|tired|stressed|lonely|upset)\b", text):
+            self._set_personality_mood("supportive", 60)
+        elif re.search(r"\b(thanks|thank you|you're the best|you are the best|haha|lol)\b", text):
+            self._set_personality_mood("happy", 45)
+
+    def mood_command(self, arguments, username):
+        labels = {
+            "chill": "😎 chill and ready with a comeback",
+            "mad": "😤 playfully annoyed, but cooling off",
+            "flirty": "😏 confident with a soft spot",
+            "supportive": "🫶 protective and listening",
+            "happy": "✨ in a great mood",
+        }
+        mood = self._current_personality_mood()
+        return f"CrowBot mood: {labels.get(mood, labels['chill'])}."
+
+    def flirt_command(self, arguments, username):
+        self._set_personality_mood("flirty", 90)
+        return self.fun_actions.flirt(arguments, username)
+
+    def romance_command(self, arguments, username):
+        self._set_personality_mood("flirty", 120)
+        return self.fun_actions.romance(arguments, username)
+
+    def _queue_local_ai_reply(self, username, message, mode, fallback=""):
+        worker = LocalAIReplyWorker(
+            username, message, self.local_ai_endpoint, self.local_ai_model,
+            mode, fallback, tuple(self._ai_recent_replies),
+            self._current_personality_mood(),
         )
+        worker.completed.connect(self._local_ai_reply_completed)
+        worker.finished.connect(lambda current=worker: self._release_local_ai_worker(current))
+        self._local_ai_workers.add(worker)
+        worker.start()
+
+    def _local_ai_reply_completed(self, username, reply, fallback):
+        recent = {previous.casefold() for previous in self._ai_recent_replies}
+        reply = " ".join(str(reply or "").split()).strip()
+        if not reply or reply.casefold() in recent:
+            reply = str(fallback or "").strip()
+        if reply and reply.casefold() in recent:
+            reply = self.social.mention_reply(username)
+        if reply:
+            self._ai_recent_replies.append(reply)
+            self._ai_recent_replies = self._ai_recent_replies[-8:]
+            self.async_response.emit(username, reply)
+
+    def _release_local_ai_worker(self, worker):
+        self._local_ai_workers.discard(worker)
+        worker.deleteLater()
 
     # =========================================================
     # URL VALIDATION
@@ -386,6 +662,9 @@ class CommandHandler(QObject):
         username,
     ):
 
+        if arguments == ["m"]:
+            return self.help(["music"], username)
+
         if not arguments:
 
             current = (
@@ -416,9 +695,15 @@ class CommandHandler(QObject):
         # so they remain immediate.
         # -----------------------------------------------------
 
-        if self.is_valid_url(
-            first_argument
-        ):
+        try:
+            host = (urlparse(first_argument).hostname or "").casefold()
+        except ValueError:
+            host = ""
+        youtube_link = any(
+            host == domain or host.endswith("." + domain)
+            for domain in ("youtube.com", "youtu.be", "youtube-nocookie.com")
+        )
+        if self.is_valid_url(first_argument) and not youtube_link:
 
             url = first_argument
 
@@ -505,6 +790,7 @@ class CommandHandler(QObject):
         self,
         query,
         username,
+        search_only=False,
     ):
         """
         Add a music request to the FIFO preparation queue.
@@ -512,9 +798,12 @@ class CommandHandler(QObject):
         Only one MusicResolveWorker is allowed to run at a time.
         """
 
+        if self._music_shutting_down:
+            return
         request = {
             "query": str(query or "").strip(),
             "username": str(username or "").strip(),
+            "search_only": search_only,
         }
 
         self.music_prepare_queue.append(
@@ -554,7 +843,7 @@ class CommandHandler(QObject):
         If a worker is already running, this method does nothing.
         """
 
-        if self.active_music_worker is not None:
+        if self._music_shutting_down or self.active_music_worker is not None:
             return
 
         if not self.music_prepare_queue:
@@ -586,10 +875,15 @@ class CommandHandler(QObject):
             query,
             username,
             self,
+            room_id=self.room_id,
+            session_key=self.room_session,
+            search_only=request.get("search_only", False),
         )
 
         self.active_music_worker = worker
+        self._active_music_cancelled = False
 
+        worker.progress.connect(self.music_preparation_progress)
         worker.resolved.connect(
             self.music_resolve_succeeded
         )
@@ -616,6 +910,13 @@ class CommandHandler(QObject):
 
         worker.start()
 
+    @Slot(str)
+    def music_preparation_progress(self, message):
+        if not self._music_shutting_down and not self._active_music_cancelled:
+            self.music_controller.status_changed.emit(
+                "MUSIC PREPARATION: " + str(message)
+            )
+
     # =========================================================
     # BACKGROUND MUSIC SUCCESS
     # =========================================================
@@ -627,8 +928,27 @@ class CommandHandler(QObject):
         query,
         result,
     ):
+        if self._music_shutting_down or self._active_music_cancelled:
+            path = (result or {}).get("temporary_file")
+            if path:
+                self.youtube_search.release_room_track(
+                    path, self.room_id, self.room_session
+                )
+            return
 
         try:
+            if "search_results" in result:
+                results = result["search_results"]
+                lines = [f"YouTube results for {query}:"]
+                for number, item in enumerate(results[:3], 1):
+                    lines.append(
+                        f"{number}. {item.get('title', 'Unknown')} - "
+                        f"{item.get('channel', 'Unknown')} [{item.get('id', '')}]"
+                    )
+                response = ("\n".join(lines) if results else
+                            f"No YouTube results found for: {query}")
+                self.async_response.emit(username, response)
+                return
 
             track = dict(
                 result
@@ -726,6 +1046,8 @@ class CommandHandler(QObject):
         query,
         error,
     ):
+        if self._music_shutting_down or self._active_music_cancelled:
+            return
 
         error = str(
             error or ""
@@ -792,96 +1114,115 @@ class CommandHandler(QObject):
 
         self.start_next_music_resolve()
     # =========================================================
+    # PER-ROOM AUTOMATIC DJ
+    # =========================================================
+
+    def _room_dj(self):
+        return self.dj_controller
+
+    def artist_dj(self, arguments, username):
+        dj = self._room_dj()
+        if dj is None:
+            return "DJ mode is available inside a connected multi-room session."
+        name = " ".join(arguments).strip()
+        if not name or name.casefold() in ("status", "help"):
+            return (
+                "🎧 ARTIST DJ | " + dj.label +
+                f"\nUse {self.prefix}dj <artist name> to play the artist continuously, "
+                f"or {self.prefix}dj off."
+            )
+        if name.casefold() in ("off", "stop", "disable"):
+            dj.off()
+            return "🎧 Artist DJ and autoplay disabled. The current song continues."
+        try:
+            label = dj.set_artist(name)
+            return "🎧 Artist DJ enabled: " + label + (
+                " | Waiting for this room's radio to connect."
+                if not dj.radio_ready else " | Searching for the first song."
+            )
+        except ValueError as error:
+            return str(error)
+
+    def autoplay(self, arguments, username):
+        dj = self._room_dj()
+        if dj is None:
+            return "Autoplay is available inside a connected multi-room session."
+        choice = " ".join(arguments).strip().casefold()
+        if not choice or choice == "status":
+            return "🎶 AutoDJ | " + dj.label
+        if choice in ("on", "yes", "enable", "start"):
+            return "🎶 " + dj.set_autoplay(True)
+        if choice in ("off", "no", "disable", "stop"):
+            return "🎶 " + dj.set_autoplay(False)
+        return f"Usage: {self.prefix}autoplay on|off|status"
+
+    def music_language(self, arguments, username):
+        dj = self._room_dj()
+        if dj is None:
+            return "Music language settings are available inside a connected room."
+        name = " ".join(arguments).strip()
+        if not name:
+            return (
+                "🌐 DJ language: " + (
+                    "Match Current Song" if dj.match_current_language
+                    else dj.language.title() if dj.language else "Any"
+                ) +
+                f"\nUse {self.prefix}language Hindi, Telugu, Tamil, English, match, or off."
+            )
+        try:
+            dj.set_language(name)
+        except ValueError as error:
+            return "🌐 " + str(error)
+        return "🌐 Music discovery language set to " + (
+            "Match Current Song" if dj.match_current_language
+            else dj.language.title() if dj.language else "Any"
+        ) + ". The change affects upcoming AutoDJ songs."
+
+    def dj_status(self, arguments, username):
+        dj = self._room_dj()
+        if dj is None:
+            return "DJ unavailable in this room."
+        if not dj.radio_ready:
+            status = "Radio not ready — connect this room first."
+        elif dj._worker is not None:
+            status = "Preparing a track."
+        elif dj.enabled:
+            status = "Waiting for next track or retry."
+        else:
+            status = "Off."
+        activity = str(dj.last_activity or "")
+        error = str(dj.last_error or "")
+        response = "🎧 DJ status: " + dj.label + "\n" + status
+        if activity:
+            response += "\nLast step: " + activity[:200]
+        if error:
+            response += "\nLast error: " + error[:220]
+        return response
+
+    def stop_music_requests(self):
+        """Cancel this room's unstarted and in-progress manual downloads."""
+        self._music_shutting_down = True
+        return self.cancel_music_requests()
+
+    def cancel_music_requests(self):
+        """Cancel pending songs while allowing new requests after stop/clear."""
+        self._active_music_cancelled = True
+        self.music_prepare_queue.clear()
+        worker = self.active_music_worker
+        if worker is not None:
+            worker.requestInterruption()
+        return worker
+
+    # =========================================================
     # YOUTUBE SEARCH
     # =========================================================
 
-    def ytsearch(
-        self,
-        arguments,
-        username,
-    ):
-
-        query = " ".join(
-            arguments
-        ).strip()
-
+    def ytsearch(self, arguments, username):
+        query = " ".join(arguments).strip()
         if not query:
-
-            return (
-                f"Usage: "
-                f"{self.prefix}ytsearch "
-                "<song or artist>"
-            )
-
-        print()
-        print(
-            "IMVU YTSEARCH: "
-            f"{username}: {query}"
-        )
-
-        try:
-
-            results = (
-                self.youtube_search
-                .search_candidates(
-                    query,
-                    limit=5,
-                )
-            )
-
-        except Exception as error:
-
-            print(
-                "IMVU YTSEARCH ERROR: "
-                f"{error}"
-            )
-
-            return (
-                "YouTube search failed: "
-                f"{error}"
-            )
-
-        if not results:
-
-            return (
-                "No YouTube results "
-                f"found for: {query}"
-            )
-
-        lines = [
-            f"YouTube results for "
-            f"{query}:"
-        ]
-
-        for number, result in enumerate(
-            results[:3],
-            start=1,
-        ):
-
-            title = result.get(
-                "title",
-                "Unknown",
-            )
-
-            channel = result.get(
-                "channel",
-                "Unknown",
-            )
-
-            video_id = result.get(
-                "id",
-                "",
-            )
-
-            lines.append(
-                f"{number}. {title} "
-                f"- {channel} "
-                f"[{video_id}]"
-            )
-
-        return "\n".join(
-            lines
-        )
+            return f"Usage: {self.prefix}ytsearch <song or artist>"
+        self.start_music_resolve(query, username, search_only=True)
+        return f"Searching YouTube: {query}"
 
     # =========================================================
     # QUEUE
@@ -1065,9 +1406,13 @@ class CommandHandler(QObject):
         username,
     ):
 
+        dj = self._room_dj()
+        if dj is not None and dj.enabled:
+            dj.set_autoplay(False)
+        self.cancel_music_requests()
         self.music_controller.stop()
 
-        return "Music stopped."
+        return "Music stopped. Autoplay is off."
 
     # =========================================================
     # CLEAR
@@ -1079,6 +1424,7 @@ class CommandHandler(QObject):
         username,
     ):
 
+        self.cancel_music_requests()
         self.music_controller.clear_queue()
 
         return "Queue cleared."
@@ -1162,10 +1508,8 @@ class CommandHandler(QObject):
         if not value:
             return ""
 
-        self.known_users[
-            value.lower()
-        ] = value
-
+        self.known_users[value.lower()] = value
+        self.last_seen_users[value.lower()] = time.monotonic()
         return value
 
     def _known_user_values(
@@ -1379,20 +1723,13 @@ class CommandHandler(QObject):
     # JOKE
     # =========================================================
 
-    def joke(
-        self,
-        arguments,
-        username,
-    ):
+    def joke(self, arguments, username):
+        self._remember_user(username)
+        return "😂 JOKE\n" + self.social.pick("jokes_sfw", prompts.JOKES_SFW)
 
-        self._remember_user(
-            username
-        )
-
-        return (
-            "😂 JOKE\n"
-            f"{random.choice(self.jokes)}"
-        )
+    def adult_joke(self, arguments, username):
+        self._remember_user(username)
+        return "🌶️ LATE-NIGHT JOKE (mild)\n" + self.social.pick("jokes_adult", prompts.JOKES_ADULT)
 
     # =========================================================
     # ROAST
@@ -1419,9 +1756,7 @@ class CommandHandler(QObject):
         if error:
             return error
 
-        roast_text = random.choice(
-            self.roasts
-        ).format(
+        roast_text = self.social.pick("roasts", prompts.ROASTS).format(
             name=target
         )
 
@@ -1448,15 +1783,14 @@ class CommandHandler(QObject):
             self._resolve_target(
                 arguments,
                 username,
+                allow_unknown=True,
             )
         )
 
         if error:
             return error
 
-        prompt = random.choice(
-            self.truths
-        )
+        prompt = self.social.pick("truths", prompts.TOD_TRUTHS)
 
         return (
             "🎯 TRUTH\n"
@@ -1482,15 +1816,14 @@ class CommandHandler(QObject):
             self._resolve_target(
                 arguments,
                 username,
+                allow_unknown=True,
             )
         )
 
         if error:
             return error
 
-        prompt = random.choice(
-            self.dares
-        )
+        prompt = self.social.pick("dares", prompts.TOD_DARES)
 
         return (
             "🔥 DARE\n"
@@ -1507,24 +1840,22 @@ class CommandHandler(QObject):
         arguments,
         username,
     ):
+        """Random truth/dare for a named player, or the sender when omitted.
 
-        self._remember_user(
-            username
+        A name can be typed directly (including spaces) even when that person
+        has not chatted yet. This is a nomination, not an occupancy check.
+        """
+        self._remember_user(username)
+        target, error = self._resolve_target(
+            arguments, username, allow_unknown=True
         )
-
-        if random.choice(
-            (True, False)
-        ):
-
-            return self.truth(
-                arguments,
-                username,
-            )
-
-        return self.dare(
-            arguments,
-            username,
-        )
+        if error:
+            return error
+        if random.choice((True, False)):
+            prompt = self.social.pick("truths", prompts.TOD_TRUTHS)
+            return f"🎯 TRUTH\n👤 {target}\n\n{prompt}"
+        prompt = self.social.pick("dares", prompts.TOD_DARES)
+        return f"🔥 DARE\n👤 {target}\n\n{prompt}"
 
     # =========================================================
     # TIC-TAC-TOE HELPERS
@@ -1978,6 +2309,447 @@ class CommandHandler(QObject):
             "🎮 There is no Tic-Tac-Toe game to end."
         )
 
+
+    # =========================================================
+    # FIVE IN A ROW
+    # =========================================================
+
+    def five_start(self, arguments, username):
+        return self.five_game.start(self._remember_user(username))
+
+    def five_accept(self, arguments, username):
+        return self.five_game.accept(self._remember_user(username))
+
+    def drop_command(self, arguments, username):
+        """!drop N keeps its Connect Four move; pet options start a manual drop."""
+        pet_options = CARD_DROP_FILTERS | {"ticket", *TICKET_TYPES}
+        if not arguments or arguments[0].casefold() in pet_options:
+            return self.pet_drop_manual(arguments, username)
+        return self.five_move(arguments, username)
+
+    def five_move(self, arguments, username):
+        if not arguments:
+            return f"Use {self.prefix}drop 1-7"
+        return self.five_game.move(self._remember_user(username), arguments[0])
+
+    def five_board(self, arguments, username):
+        return self.five_game.render()
+
+    def five_end(self, arguments, username):
+        return self.five_game.end(self._remember_user(username))
+
+    # =========================================================
+    # QUICK PARTY GAMES
+    # =========================================================
+
+    def hangman_command(self, arguments, username):
+        if not arguments:
+            return self.hangman.start(self.prefix)
+        if len(arguments) == 1 and arguments[0].casefold() == "end":
+            return self.hangman.end()
+        return self.hangman.guess(username, " ".join(arguments), self.prefix)
+
+    def hangman_command_clue(self, arguments, username):
+        return self.hangman.clue(self.prefix)
+
+    def trivia_start(self, arguments, username):
+        return self.party_games.start_trivia()
+
+    def trivia_answer(self, arguments, username):
+        return self.party_games.answer(username, " ".join(arguments))
+
+    def guess_start(self, arguments, username):
+        return self.party_games.start_guess()
+
+    def guess_answer(self, arguments, username):
+        return self.party_games.try_guess(username, arguments[0] if arguments else "")
+
+    def rock_paper_scissors(self, arguments, username):
+        return self.party_games.rps(username, arguments[0] if arguments else "")
+
+    def game_scores(self, arguments, username):
+        return self.party_games.leaderboard()
+
+    def meme(self, arguments, username):
+        return self.social.meme()
+
+    def lock_command(self, arguments, username):
+        permissions = getattr(self, "room_permissions", None)
+        if permissions is None or not permissions.is_mod(username):
+            return "🔒 Only this room's owner or moderators can lock commands."
+        if not arguments:
+            return f"Usage: {self.prefix}lock <command>"
+        try:
+            name = permissions.lock_command(arguments[0], self.commands)
+        except ValueError as error:
+            return str(error)
+        return f"🔒 !{name} is now locked for regular users in this room."
+
+    def unlock_command(self, arguments, username):
+        permissions = getattr(self, "room_permissions", None)
+        if permissions is None or not permissions.is_mod(username):
+            return "🔒 Only this room's owner or moderators can unlock commands."
+        if not arguments:
+            return f"Usage: {self.prefix}unlock <command>"
+        try:
+            name = permissions.unlock_command(arguments[0], self.commands)
+        except ValueError as error:
+            return str(error)
+        return f"🔓 !{name} is now available to regular users in this room."
+
+    def list_locked_commands(self, arguments, username):
+        permissions = getattr(self, "room_permissions", None)
+        if permissions is None:
+            return "Room permissions are unavailable."
+        locked = sorted(permissions.locked_commands)
+        return ("🔒 Locked commands: " + ", ".join("!" + v for v in locked)
+                if locked else "🔓 No additional commands are locked.")
+
+    def remove_mod(self, arguments, username):
+        permissions = getattr(self, "room_permissions", None)
+        if permissions is None or not permissions.owner:
+            return "Set the verified room owner in the CrowBot app first."
+        if not permissions.is_owner(username):
+            return "🔒 Only the registered room owner can remove admins."
+        target = " ".join(arguments).strip()
+        if not target:
+            return f"Usage: {self.prefix}removemod <display name>"
+        if target.lstrip("@").casefold() == permissions.owner.casefold():
+            return "The room owner cannot be removed."
+        return (f"✅ Removed {target} from room admins."
+                if permissions.remove_mod(target)
+                else "That user is not an appointed admin.")
+
+    def owner_link_help(self, arguments, username):
+        return "Owner verification is handled by your room's chat listener."
+
+    def request_mod_help(self, arguments, username):
+        return "Use !requestmod in the room to ask the owner for admin access."
+
+    def approve_mod(self, arguments, username):
+        permissions = getattr(self, "room_permissions", None)
+        if permissions is None or not permissions.is_owner(username):
+            return "🔒 Only the registered room owner can approve admin requests."
+        target = " ".join(arguments).strip()
+        if not target:
+            return f"Usage: {self.prefix}approvemod <display name>"
+        key = target.casefold()
+        pending = getattr(self, "pending_admin_links", {}).get(key)
+        if not pending or time.monotonic() - pending["created_at"] > 900:
+            self.pending_admin_links.pop(key, None)
+            return (
+                "No recent request for " + target +
+                ". That user must send " + self.prefix + "requestmod first."
+            )
+        if pending["username"].casefold() != key:
+            return "🔒 The requested display name does not match."
+        try:
+            added = permissions.add_mod(pending["username"])
+        except ValueError as error:
+            return "🔒 " + str(error)
+        self.pending_admin_links.pop(key, None)
+        return (
+            ("✅ " + pending["username"] + " is now a room admin."
+             if added else "This display name is already a room admin.")
+        )
+
+    def whoami(self, arguments, username):
+        display = str(getattr(self, "actor_display_name", username) or username)
+        account = str(getattr(self, "actor_account_username", "") or "")
+        permissions = getattr(self, "room_permissions", None)
+        if account:
+            role = ("owner" if permissions and permissions.is_owner(account)
+                    else "admin" if permissions and
+                    " ".join(display.split()).casefold() in permissions.mods
+                    else "member")
+            return "👤 Chat name: " + display + "\nUsername: @" + account + " | " + role
+        role = ("admin" if permissions and
+                " ".join(display.split()).casefold() in permissions.mods else "member")
+        return "👤 Chat name: " + display + " | " + role
+
+    def list_mods(self, arguments, username):
+        permissions = getattr(self, "room_permissions", None)
+        if permissions is None or not permissions.owner:
+            return "🔒 Set the verified room owner from the local CrowBot dashboard."
+        return ("👑 Room owner: " + permissions.owner +
+                "\n🛡️ Room admins: " + (", ".join(permissions.mods.values()) or "None") +
+                "\nMembers use !requestmod; the owner uses !approvemod <display name>.")
+
+    def configure_welcome(self, arguments, username):
+        permissions = getattr(self, "room_permissions", None)
+        if permissions is None or not permissions.is_mod(username):
+            return "🔒 Only the room owner or appointed moderators may change welcomes."
+        message = " ".join(arguments).strip()
+        if not message:
+            return ("👋 Current welcome: " + permissions.welcome +
+                    f"\nUse {self.prefix}welcome <text> with {{user}} or {{room}}.")
+        if message.casefold() in ("on", "off"):
+            permissions.welcome_enabled = message.casefold() == "on"
+            permissions.save()
+            return "👋 Automatic welcome " + message.upper()
+        try:
+            permissions.set_welcome(message)
+        except ValueError as error:
+            return str(error)
+        return "✅ Room welcome updated: " + permissions.welcome
+
+    def preview_welcome(self, arguments, username):
+        permissions = getattr(self, "room_permissions", None)
+        if permissions is None or not permissions.is_mod(username):
+            return "🔒 Room moderators only."
+        return permissions.welcome_message(username) or "Welcome is disabled."
+
+    def pet_drop_manual(self, arguments, username):
+        """Owner-only, rate-limited manual pet/ticket drop for testing."""
+        species = None
+        ticket_type = None
+        tier = None
+        if arguments:
+            option = arguments[0].casefold()
+            if option in CARD_DROP_FILTERS:
+                species = option
+                tier = arguments[1].casefold() if len(arguments) > 1 else None
+            elif option in {"ticket", *TICKET_TYPES}:
+                ticket_type = "random" if option == "ticket" else option
+                tier = arguments[1].casefold() if len(arguments) > 1 else None
+            else:
+                return ("Use !drop [bird|dinosaur|dragon|disney|barbie|kpop], !drop ticket, "
+                        "!drop steal|defend|sacrifice [tier], or !drop 1-7.")
+        if tier in {"1", "2", "3", "4", "5"}:
+            tier = tuple(RARITY_WEIGHT)[int(tier) - 1]
+        if tier and tier not in RARITY_WEIGHT:
+            return "Use a star rank from 1 to 5."
+        if ticket_type == "sacrifice" and tier == "legendary":
+            return "Sacrifice Cards are available at 1–4 stars."
+        permissions = getattr(self, "room_permissions", None)
+        if permissions is None or not permissions.owner:
+            return "Set the verified room owner in the CrowBot app first."
+        account = getattr(self, "actor_account_username", "")
+        if not permissions.is_owner(account):
+            return "🔒 Only the verified room owner can manually spawn drops."
+        if self.collectibles.expired():
+            pass
+        if self.collectibles.active is not None:
+            return f"🐾 A drop is already active. Type {self.prefix}catch."
+        now = time.monotonic()
+        if self.last_pet_drop_at is not None and now - self.last_pet_drop_at < 180:
+            remaining = int(180 - (now - self.last_pet_drop_at)) + 1
+            return f"🐾 Next manual drop available in {remaining}s."
+        message = self.collectibles.spawn(species=species, ticket_type=ticket_type, tier=tier)
+        if message is None:
+            return "No card is available for that collection and tier."
+        self.last_pet_drop_at = now
+        return message
+
+    def drop_status(self, arguments, username):
+        """Current drop and time until this room's next automatic drop."""
+        self.collectibles.expired()
+        active = self.collectibles.active
+        if active:
+            remaining = max(0, int(active["deadline"] - self.collectibles.clock()))
+            if active["kind"] == "ticket":
+                return self.collectibles.render_ticket(active["ticket_type"], active["tier"]) + (
+                    f" · {remaining}s left · Type {self.prefix}catch."
+                )
+            card = active["card"]
+            return self.collectibles.render_card(card) + (
+                f"\n{remaining}s left · Type {self.prefix}catch."
+            )
+        if self.next_auto_drop_at is None:
+            return "🐾 Automatic creature drops start when CrowBot joins this room."
+        remaining = max(0, int(self.next_auto_drop_at - time.monotonic()))
+        minutes, seconds = divmod(remaining, 60)
+        kind = self.collectibles.next_auto_drop_kind()
+        labels = {"creature": "creature", "steal": "Steal Ticket",
+                  "defend": "Defense Ticket", "sacrifice": "Sacrifice Card"}
+        return (f"🐾 Next {labels[kind]} drop in {minutes}m {seconds}s. "
+                "Each drop type follows its own timer.")
+
+    def catch_collectible(self, arguments, username):
+        if self.card_player is None:
+            return None
+        return self.collectibles.catch(self.card_player)
+
+    def show_collection(self, arguments, username):
+        if self.card_player is None:
+            return None
+        collection = arguments[0].casefold() if arguments else None
+        if collection in THEMED_COLLECTIONS:
+            arguments = arguments[1:]
+        else:
+            collection = None
+        page = arguments[0] if arguments else 1
+        return self.collectibles.collection(self.card_player, page, collection=collection, prefix=self.prefix)
+
+    def defend_collectible(self, arguments, username):
+        if self.card_player is None:
+            return None
+        return self.collectibles.defend_card(self.card_player, " ".join(arguments))
+
+    def sacrifice_collectible(self, arguments, username):
+        if self.card_player is None:
+            return None
+        return self.collectibles.sacrifice_cards(self.card_player, arguments)
+
+    def unprotect_collectible(self, arguments, username):
+        if self.card_player is None:
+            return None
+        return self.collectibles.unprotect_card(self.card_player, " ".join(arguments))
+
+    def hidden_card_catalog(self, arguments, username):
+        """Owner-only, intentionally unlisted card catalog browser."""
+        permissions = getattr(self, "room_permissions", None)
+        account = getattr(self, "actor_account_username", "")
+        if permissions is None or not permissions.is_owner(account):
+            return "🔒 This hidden card catalog is owner-only."
+
+        if not arguments or arguments[0].casefold() != "list":
+            return f"Use {self.prefix}c list [page|next|prev|card name]."
+
+        from bot.collectibles import CATALOG
+
+        query = " ".join(arguments[1:]).strip()
+        if query and not query.isdecimal() and query.casefold() not in {"next", "prev", "previous"}:
+            card = self.collectibles.lookup_card(query)
+            if card is None:
+                matches = [item for item in CATALOG
+                           if query.casefold() in item[1].casefold()
+                           or query.casefold() in item[10].casefold()]
+                if not matches:
+                    return f"No card named '{query}' was found. Use {self.prefix}c list to browse names."
+                choices = matches[:10]
+                return ("🔎 Matching cards (use the exact name to view):\n" +
+                        "\n".join(self.collectibles.render_card(item) for item in choices))
+            return self.collectibles.render_card(card)
+
+        key = str(username).casefold()
+        pages = getattr(self, "_hidden_catalog_pages", None)
+        if pages is None:
+            pages = self._hidden_catalog_pages = {}
+        page = pages.get(key, 1)
+        if query:
+            action = query.casefold()
+            if action == "next":
+                page += 1
+            elif action in {"prev", "previous"}:
+                page -= 1
+            else:
+                try:
+                    page = int(action)
+                except ValueError:
+                    return f"Use {self.prefix}c list [page|next|prev|card name]."
+        else:
+            page = 1
+        page_size = 10
+        total_pages = (len(CATALOG) + page_size - 1) // page_size
+        page = max(1, min(page, total_pages))
+        pages[key] = page
+        start = (page - 1) * page_size
+        rows = CATALOG[start:start + page_size]
+        listing = "\n".join(
+            self.collectibles.render_card(item) for item in rows
+        )
+        return (f"🔐 PRIVATE CARD CATALOG · {len(CATALOG)} cards · page {page}/{total_pages}\n"
+                f"{listing}\n"
+                f"Navigate: {self.prefix}c list next | {self.prefix}c list prev | "
+                f"{self.prefix}c list <page>\n"
+                f"View a card: {self.prefix}c list <exact card name>")
+
+    def pet_rarities(self, arguments, username):
+        from bot.collectibles import CATALOG
+        if arguments:
+            card = self.collectibles.lookup_card(" ".join(arguments))
+            if not card:
+                return f"Card not found. Use {self.prefix}rarities <card-id>."
+            return self.collectibles.render_card(card)
+        odds = " | ".join(f"{rank_stars(tier)} {weight}%" for tier, weight in RARITY_WEIGHT.items())
+        return (f"🐾 {len(CATALOG)} collectible cards\n{odds}\n"
+                "Tickets have matching tiers. Use !collection <page> to browse.")
+
+    def question(self, arguments, username):
+        self._remember_user(username)
+        return "💬 QUESTION\n" + self.social.pick("questions", prompts.QUESTIONS)
+
+    def would_you_rather(self, arguments, username):
+        self._remember_user(username)
+        return "🤔 WOULD YOU RATHER\n" + self.social.pick(
+            "would_you_rather", prompts.WOULD_YOU_RATHER
+        )
+
+    def never_have_i_ever(self, arguments, username):
+        self._remember_user(username)
+        return "🙋 NEVER HAVE I EVER\n" + self.social.pick(
+            "never_have_i_ever", prompts.NEVER_HAVE_I_EVER
+        )
+
+    def magic_eight_ball(self, arguments, username):
+        self._remember_user(username)
+        question = " ".join(arguments).strip()
+        if not question:
+            return f"🎱 Ask a question: {self.prefix}8ball <question>"
+        answer = self.social.pick("magic_eight_ball", prompts.MAGIC_EIGHT_BALL)
+        return f"🎱 {username} asked: {question}\nCrowBot says: {answer}"
+
+    def riddle_start(self, arguments, username):
+        self._remember_user(username)
+        return self.party_games.start_riddle()
+
+    def riddle_answer(self, arguments, username):
+        self._remember_user(username)
+        return self.party_games.answer_riddle(username, " ".join(arguments))
+
+    def _card_target(self, display_name):
+        player = self.card_players.find_display(display_name)
+        if player is None:
+            return None, f"{display_name} must chat in this room first."
+        return player, None
+
+    def steal_collectible(self, arguments, username):
+        """Use the target's display name and card number to transfer one card."""
+        if len(arguments) < 2:
+            return f"Use {self.prefix}steal @display-name <card-id>."
+        if self.card_player is None:
+            return None
+        display_name = " ".join(arguments[:-1]).strip()
+        target, error = self._card_target(display_name)
+        if error:
+            return error
+        return self.collectibles.steal_card(self.card_player, target, arguments[-1])
+
+    def duel_player(self, arguments, username):
+        if self.card_player is None:
+            return None
+        if arguments and arguments[0].casefold() == "accept":
+            return self.party_games.accept_duel(self.card_player, self.collectibles)
+        if arguments and arguments[0].casefold() == "cancel":
+            return self.party_games.cancel_duel(self.card_player)
+        name = " ".join(arguments).strip()
+        if not name:
+            return f"Use {self.prefix}duel @display-name."
+        target, error = self._card_target(name)
+        if error:
+            return error
+        return self.party_games.duel(self.card_player, target, self.collectibles)
+
+    def spin_bottle(self, arguments, username):
+        """Spin toward one randomly chosen observed room chatter."""
+        self._remember_user(username)
+        # The sender is a participant, but prefer someone else if possible.
+        now = time.monotonic()
+        # Chat observation is not a reliable IMVU occupancy signal. Drop
+        # inactive participants rather than selecting indefinitely stale names.
+        for key, last_seen in list(self.last_seen_users.items()):
+            if now - last_seen > self.spin_user_ttl_seconds:
+                self.last_seen_users.pop(key, None)
+                self.known_users.pop(key, None)
+        names = list(self.known_users.values())
+        eligible = [name for name in names if name.casefold() != str(username).casefold()]
+        if not eligible:
+            return "🍾 SPIN THE BOTTLE\nNeed another person to chat before spinning!"
+        target = random.choice(eligible)
+        question = self.social.pick("questions", prompts.QUESTIONS)
+        return f"🍾 SPIN THE BOTTLE\n🌀 Bottle points to @{target}!\n💬 {question}"
+
     # =========================================================
     # BLACKJACK (IMVU CHAT)
     # =========================================================
@@ -2022,41 +2794,171 @@ class CommandHandler(QObject):
     # HELP
     # =========================================================
 
-    def help(
-        self,
-        arguments,
-        username,
-    ):
-        return (
-            "CROWBOT COMMANDS\n"
-            f"{self.prefix}play <song/artist or URL> | "
-            f"{self.prefix}queue | "
-            f"{self.prefix}nowplaying | "
-            f"{self.prefix}skip\n"
-            f"{self.prefix}pause | "
-            f"{self.prefix}resume | "
-            f"{self.prefix}stop | "
-            f"{self.prefix}remove <number> | "
-            f"{self.prefix}clear\n"
-            f"{self.prefix}joke | "
-            f"{self.prefix}roast [username] | "
-            f"{self.prefix}truth | "
-            f"{self.prefix}dare | "
-            f"{self.prefix}tod\n"
-            f"{self.prefix}ttt | "
-            f"{self.prefix}accept | "
-            f"{self.prefix}move <1-9> | "
-            f"{self.prefix}tttboard | "
-            f"{self.prefix}tttend\n"
-            f"{self.prefix}blackjack | "
-            f"{self.prefix}hit | "
-            f"{self.prefix}stand | "
-            f"{self.prefix}double | "
-            f"{self.prefix}bjhand | "
-            f"{self.prefix}bjquit | "
-            f"{self.prefix}bjstats | "
-            f"{self.prefix}bjtop | "
-            f"{self.prefix}coins | "
-            f"{self.prefix}richlist"
-        )
+    def ping(self, arguments, username):
+        return f"🏓 CrowBot pong in this room, {username}!"
 
+    def help(self, arguments, username):
+        """Show one command per line, with detail pages for longer topics."""
+        p = self.prefix
+        topic = arguments[0].casefold() if arguments else ""
+        aliases = {
+            "m": "music", "g": "games", "f": "fun", "sys": "system",
+            "pet": "cards", "pets": "cards", "p": "cards", "c4": "connect4",
+            "ttt": "tictactoe", "quiz": "trivia",
+        }
+        topic = aliases.get(topic, topic)
+        menus = {
+            "": (
+                "🐦 CROWBOT", "",
+                "help music · Music and queue",
+                "help games · Games",
+                "help cards · Cards and collections",
+                "help fun · Party commands",
+                "help system · Room and admin tools",
+            ),
+            "music": (
+                "🎵 MUSIC", "",
+                "p <song or URL> · Request a song",
+                "ytsearch <query> · Search YouTube",
+                "q · Show the queue",
+                "np · Show the current song",
+                "djstatus · Show the current DJ state", "",
+                "help playback · Playback controls",
+                "help dj · AutoDJ controls",
+            ),
+            "playback": (
+                "🎵 PLAYBACK · ROOM ADMINS", "",
+                "s · Skip the current song",
+                "pa · Pause playback",
+                "r · Resume playback",
+                "stop · Stop music and autoplay",
+                "rm <queue number> · Remove a song",
+                "clear · Clear the queue",
+            ),
+            "dj": (
+                "🎧 AUTODJ · ROOM ADMINS", "",
+                "dj <artist> · Play an artist continuously",
+                "dj off · Disable DJ mode",
+                "autoplay <on|off|status> · Manage autoplay",
+                "language <name|match|off> · Set language",
+            ),
+            "games": (
+                "🎮 GAMES", "",
+                "help connect4 · Connect Four",
+                "help tictactoe · Tic-tac-toe",
+                "help trivia · Trivia, riddles and number guessing",
+                "help arena · Card duels",
+                "help hangman · Hangman", "",
+                "rps <rock|paper|scissors> · Play RPS",
+                "spin · Pick an active player",
+                "top · Show game scores",
+            ),
+            "connect4": (
+                "🎮 CONNECT FOUR", "",
+                "c4 · Start a challenge",
+                "join · Join the waiting game",
+                "drop <1–7> · Drop a piece",
+                "board · Show the board",
+                "end4 · End the game",
+            ),
+            "tictactoe": (
+                "🎮 TIC-TAC-TOE", "",
+                "ttt · Start a challenge",
+                "accept · Join the waiting game",
+                "move <1–9> · Place your mark",
+                "tttboard · Show the board",
+                "tttend · End the game",
+            ),
+            "trivia": (
+                "🧩 TRIVIA, RIDDLES & NUMBERS", "",
+                "quiz · Start trivia",
+                "a <answer> · Answer trivia", "",
+                "riddle · Start a riddle",
+                "ra <answer> · Answer the riddle", "",
+                "guess · Start a number round",
+                "g <number> · Make a guess",
+            ),
+            "hangman": (
+                "🎯 HANGMAN", "",
+                "hangman · Start or show the room round",
+                "hm <letter or word> · Make a guess",
+                "clue · Reveal the next clue",
+                "hangman end · End the room round",
+            ),
+            "arena": (
+                "⚔️ CARD ARENA", "",
+                "duel @display-name · Challenge a player",
+                "duel accept · Accept a challenge",
+                "duel cancel · Cancel a challenge",
+            ),
+            "cards": (
+                "🎴 CARDS & COLLECTIONS", "",
+                "drops · Check the active or next drop",
+                "catch · Claim the active drop",
+                "collection [page] · Browse your cards",
+                "collection <disney|barbie|kpop> [page]",
+                "rarities [card-id] · Check rank or odds", "",
+                "help tickets · Steal, protect or sacrifice cards",
+            ),
+            "tickets": (
+                "🎟 TICKETS", "",
+                "steal @display-name <card-id> · Steal",
+                "defend <card-id> · Protect one copy",
+                "unprotect <card-id> · Remove one shield",
+                "sacrifice <2–3 card IDs> · Reroll or upgrade cards",
+            ),
+            "fun": (
+                "🎭 PARTY & FUN", "",
+                "tod [name] · Truth or dare",
+                "truth [name] · Truth",
+                "dare [name] · Dare", "",
+                "wyr · Would you rather",
+                "nhie · Never have I ever",
+                "8ball <question> · Ask the magic 8-ball",
+                "roast [name] · Playful roast",
+                "j · Tell a joke",
+                "meme · Share a meme",
+                "question · Icebreaker",
+                "!fun · Dedicated fun-action menu",
+                "!mood · CrowBot's current mood",
+            ),
+            "system": (
+                "⚙️ ROOM TOOLS", "",
+                "ping · Check if CrowBot responds",
+                "whoami · Check your room role",
+                "mods · List room admins",
+                "requestmod · Request admin access",
+                "locks · List restricted commands", "",
+                "help admin · Admin controls",
+                "help owner · Owner controls",
+            ),
+            "admin": (
+                "🛡️ ROOM ADMIN", "",
+                "lock <command> · Restrict a command",
+                "unlock <command> · Reopen a command",
+                "welcome <text> · Set the room greeting",
+                "welcome <on|off> · Toggle the greeting",
+                "welcometest · Preview the greeting",
+            ),
+            "owner": (
+                "🔑 ROOM OWNER", "",
+                "linkowner · Request account verification",
+                "approvemod <display name> · Approve an admin",
+                "removemod <display name> · Remove an admin", "",
+                "petdrop <disney|barbie|kpop> [1–5]",
+                "petdrop <steal|defend|sacrifice> [1–5]",
+            ),
+        }
+        if topic not in menus:
+            return f"Help topic not found. Type {p}help for the menu."
+        title, *commands = menus[topic]
+        lines = [title, *(p + command if command else "" for command in commands)]
+        if topic == "tickets":
+            lines.extend((
+                "",
+                "Use a ticket with the same stars as the card.",
+                "A shield blocks one steal, then breaks. The Steal Ticket is spent.",
+                "Target must have chatted in the last 5 minutes.",
+                "Sacrifice two for the same rarity or three for the next tier.",
+            ))
+        return "\n".join(lines)
