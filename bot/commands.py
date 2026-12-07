@@ -5,6 +5,8 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from bot.blackjack import Blackjack
 from bot.coins import CoinWallet
+from bot.conversation import ConversationAssistant
+from bot.fun_actions import FunActions
 from database.users import UserManager
 from music.resolver import MusicResolver
 from music.youtube_owned import YouTubeOwnedProvider
@@ -103,6 +105,8 @@ class CommandHandler(QObject):
         self.prefix = prefix or "!"
         self.coin_wallet = CoinWallet()
         self.blackjack_game = Blackjack(wallet=self.coin_wallet)
+        self.fun_actions = FunActions()
+        self.conversation = ConversationAssistant()
 
         # -----------------------------------------------------
         # UNIFIED MUSIC RESOLVER
@@ -169,6 +173,25 @@ class CommandHandler(QObject):
             "dare": self.dare,
             "tod": self.truth_or_dare,
             "truthordare": self.truth_or_dare,
+
+            # Playful actions (chat-only; no moderation behavior)
+            "slap": self.fun_actions.slap,
+            "slapp": self.fun_actions.slap,
+            "thro": self.fun_actions.throw,
+            "throw": self.fun_actions.throw,
+            "kick": self.fun_actions.kick,
+            "fun": self.fun_actions.help,
+            "oven": self.fun_actions.oven,
+            "industrialoven": self.fun_actions.oven,
+            "industrial-oven": self.fun_actions.oven,
+            "smash": self.fun_actions.smash,
+            "yeet": self.fun_actions.yeet,
+            "bonk": self.fun_actions.bonk,
+            "hug": self.fun_actions.hug,
+            "highfive": self.fun_actions.highfive,
+            "flirt": self.conversation.flirt,
+            "romance": self.conversation.romance,
+            "mood": self.conversation.mood_response,
 
             # Tic-Tac-Toe
             "ttt": self.tic_tac_toe,
@@ -317,7 +340,11 @@ class CommandHandler(QObject):
         if not message.startswith(
             self.prefix
         ):
-            return None
+            # Respond conversationally only when someone addresses CrowBot.
+            return self.conversation.handle_message(
+                message,
+                username,
+            )
 
         command_text = (
             message[len(self.prefix):]
@@ -2057,6 +2084,11 @@ class CommandHandler(QObject):
             f"{self.prefix}bjstats | "
             f"{self.prefix}bjtop | "
             f"{self.prefix}coins | "
-            f"{self.prefix}richlist"
+            f"{self.prefix}richlist | "
+            f"{self.prefix}fun | "
+            f"{self.prefix}slap <name> | "
+            f"{self.prefix}thro <name> | "
+            f"{self.prefix}kick <name>\n"
+            "Address CrowBot directly to chat, or wait for an occasional room-banter comment."
         )
 
