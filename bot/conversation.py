@@ -126,6 +126,7 @@ class ConversationAssistant(QObject):
         worker.answered.connect(self._on_answered)
         worker.failed.connect(self._on_failed)
         worker.finished.connect(lambda w=worker: self._cleanup(w))
+        worker.finished.connect(worker.deleteLater)
         self._workers.add(worker)
         worker.start()
         return None
