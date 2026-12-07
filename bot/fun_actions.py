@@ -46,6 +46,7 @@ class FunActions:
         "🎂 Plants a cream-covered pie on {target}!",
         "🧻 Gives {target} a ceremonial tissue-paper smack!",
         "🪀 The yo-yo bounces back and bonks {target}!",
+        "🛁 CrowBot reveals a dry, empty tub with an unplugged industrial toaster and says, '{target}, it's ready for you!' Slapstick only.",
     ]
     SELF_SLAPS = [
         "👋 {sender} tries to slap themself, misses, and high-fives the air!",
@@ -210,6 +211,7 @@ class FunActions:
         "🍿 Smashes the popcorn button; {target} gets front-row movie snacks!",
         "💫 Smashes a glitter piñata; {target} emerges as the sparkle champion!",
         "🎊 SMASH! A confetti cannon goes off for {target}; dramatic, harmless, iconic!",
+        "🔥 SMASH! CrowBot rolls in an unplugged cartoon industrial oven; {target} gets a chef's hat and a pillow-fort landing!",
     ]
     SELF_SMASHES = [
         "💥 {sender} tries to smash themself, hits the drama button, and gets a standing ovation.",
