@@ -111,6 +111,16 @@ class RoomPermissions:
         self.mods.pop(name.casefold(), None)
         self.save()
 
+    def remove_owner_from_dashboard(self):
+        previous = (self.owner, self.owner_user_id)
+        self.owner = ""
+        self.owner_user_id = ""
+        try:
+            self.save()
+        except Exception:
+            self.owner, self.owner_user_id = previous
+            raise
+
     def resolve_account(self, account_username="", user_id=""):
         """Resolve account metadata for the owner and account reporting.
 

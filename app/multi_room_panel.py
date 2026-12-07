@@ -30,6 +30,7 @@ class MultiRoomPanel(QWidget):
     dj_off_requested = Signal(str)
     owner_requested = Signal(str, str)
     approve_owner_link_requested = Signal(str)
+    remove_owner_requested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -138,6 +139,9 @@ class MultiRoomPanel(QWidget):
         self.owner_verify_button = QPushButton("APPROVE OWNER LINK")
         verify_row.addWidget(self.owner_verify_label, 3)
         verify_row.addWidget(self.owner_verify_button)
+        self.remove_owner_button = QPushButton("REMOVE OWNER LINK")
+        self.remove_owner_button.setEnabled(False)
+        verify_row.addWidget(self.remove_owner_button)
         group_layout.addLayout(verify_row)
         details = QSplitter(Qt.Orientation.Horizontal)
         queue_side = QWidget()
@@ -180,6 +184,10 @@ class MultiRoomPanel(QWidget):
         )
         self.owner_verify_button.clicked.connect(
             lambda: self.approve_owner_link_requested.emit(self.selected_room())
+            if self.selected_room() else None
+        )
+        self.remove_owner_button.clicked.connect(
+            lambda: self.remove_owner_requested.emit(self.selected_room())
             if self.selected_room() else None
         )
         self.artist_button.clicked.connect(self._request_artist)
@@ -288,6 +296,9 @@ class MultiRoomPanel(QWidget):
         room_id = self.selected_room()
         record = self._snapshots.get(room_id, {})
         self.remove_button.setEnabled(bool(room_id))
+        self.remove_owner_button.setEnabled(bool(room_id and (
+            record.get("owner") or record.get("owner_linked") or record.get("pending_owner_link")
+        )))
         for button in (self.reload_button, self.skip_button, self.stop_button,
                        self.song_button, self.artist_button, self.dj_off_button,
                        self.set_language_button, self.autoplay_on_button,
@@ -308,7 +319,7 @@ class MultiRoomPanel(QWidget):
             ("Owner link pending: " + str(request.get("display", "")) +
              " (review identity before approving)")
             if request else
-            ("Owner account verified" if record.get("owner_linked") else
+            ("Owner account verified: @" + str(record.get("owner", "")) if record.get("owner_linked") else
              "Owner not linked: ask them to type !linkowner in IMVU chat")
         )
         if not self.owner_input.hasFocus():

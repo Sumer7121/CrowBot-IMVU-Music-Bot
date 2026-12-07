@@ -592,6 +592,38 @@ class MultiRoomHub(QObject):
         )
         self.refresh_ui()
 
+    def remove_room_owner(self, room_id):
+        if room_id not in self.room_ids:
+            return
+        from PySide6.QtWidgets import QMessageBox
+        session = self.sessions.get(room_id)
+        policy = session.permissions if session else RoomPermissions(room_id)
+        previous = (policy.owner, policy.owner_user_id)
+        answer = QMessageBox.question(
+            self.window, "Remove room owner",
+            f"Remove @{policy.owner or 'unconfigured'} from room {room_id}?\n\n"
+            "This clears the owner username and linked account ID. Other rooms and admins are unchanged.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes or room_id not in self.room_ids:
+            return
+        session = self.sessions.get(room_id)
+        policy = session.permissions if session else RoomPermissions(room_id)
+        if (policy.owner, policy.owner_user_id) != previous:
+            self._log(room_id, "Owner changed during confirmation; please retry.")
+            self.refresh_ui()
+            return
+        try:
+            policy.remove_owner_from_dashboard()
+        except Exception as error:
+            self._log(room_id, "OWNER REMOVE ERROR: " + str(error))
+            return
+        if session:
+            session.pending_owner_link = None
+        self._log(room_id, "Room owner removed. Configure a new owner in the dashboard if needed.")
+        self.refresh_ui()
+
     def approve_owner_link(self, room_id):
         """Trusted local approval of a pending IMVU account-ID claim."""
         session = self.sessions.get(room_id)
@@ -622,6 +654,12 @@ class MultiRoomHub(QObject):
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
+            return
+        if (self.sessions.get(room_id) is not session
+                or session.pending_owner_link is not pending
+                or time.monotonic() - pending["created_at"] > 300):
+            self._log(room_id, "Owner request changed or expired; request a fresh link.")
+            self.refresh_ui()
             return
         try:
             session.permissions.link_owner_from_dashboard(pending["user_id"])

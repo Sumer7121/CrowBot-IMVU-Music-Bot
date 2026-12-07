@@ -205,6 +205,13 @@ class RoomSession:
         self.command_handler.actor_display_name = username
         self.command_handler.actor_account_username = account
         self.command_handler.actor_user_id = user_id
+        # Game participants use the observed chat display, not the owner alias.
+        # The permissions check above still uses the verified actor.
+        if command in {"c4", "five", "join", "fiveaccept", "board", "fiveboard",
+                       "fivemove", "ttt", "tt", "move", "m"}:
+            return self.command_handler.handle(message, username)
+        if command == "drop" and message[len(prefix):].strip().split()[1:]:
+            return self.command_handler.handle(message, username, card_player=card_player)
         # Owner is verified by account; appointed mods use their display name.
         if command in {"catch", "collection", "cats", "dogs", "pets", "steal",
                        "defend", "unprotect", "sacrifice", "duel", "drop", "petdrop", "c"}:
