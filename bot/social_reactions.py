@@ -58,6 +58,16 @@ REPLIES = (
 
 
 class SocialReactions:
+    DIRECT_ADDRESS = re.compile(
+        r"^(?:hey\s+)?(?:@crowbot(?:\s+|[,!:?]\s*)|crowbot\s*[,!:?]\s*)(.*)$",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def addressed_text(cls, message):
+        text = str(message or "").strip()
+        match = cls.DIRECT_ADDRESS.match(text)
+        return None if match is None else match.group(1).strip()
     def __init__(self, rng=None, clock=None, cooldown=0):
         self.rng = rng or random.Random()
         self.clock = clock or time.monotonic
@@ -91,9 +101,7 @@ class SocialReactions:
 
     def mention(self, username, message, prefix="!"):
         text = str(message or "").strip()
-        if not text or text.startswith(prefix):
-            return None
-        if not re.search(r"(?i)(?<!\w)(?:crow[\s-]?bot|bot)(?!\w)", text):
+        if not text or text.startswith(prefix) or self.addressed_text(text) is None:
             return None
         name = str(username or "friend").strip()
         now = self.clock()
