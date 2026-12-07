@@ -224,9 +224,9 @@ class CommandHandler(QObject):
             "truthordare": self.truth_or_dare,
 
             # Separate chat-only fun-actions menu; names stay free-form text.
-            "fun": self.fun_actions.help,
-            "actions": self.fun_actions.help,
-            "funactions": self.fun_actions.help,
+            "fun": self.fun_actions.fun_menu,
+            "actions": self.fun_actions.fun_menu,
+            "funactions": self.fun_actions.fun_menu,
             "slap": self.fun_actions.slap,
             "slapp": self.fun_actions.slap,
             "thro": self.fun_actions.throw,
@@ -2919,8 +2919,8 @@ class CommandHandler(QObject):
                 "j · Tell a joke",
                 "meme · Share a meme",
                 "question · Icebreaker",
-                "!fun · Dedicated fun-action menu",
-                "!mood · CrowBot's current mood",
+                "fun · Dedicated fun-action menu",
+                "mood · CrowBot's current mood",
             ),
             "system": (
                 "⚙️ ROOM TOOLS", "",
