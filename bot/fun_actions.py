@@ -46,7 +46,7 @@ class FunActions:
         "🎂 Plants a cream-covered pie on {target}!",
         "🧻 Gives {target} a ceremonial tissue-paper smack!",
         "🪀 The yo-yo bounces back and bonks {target}!",
-        "🛁 CrowBot reveals a dry, empty tub with an unplugged industrial toaster and says, '{target}, it's ready for you!' Slapstick only.",
+        "🛁 CrowBot reveals a dry, empty tub with an unplugged industrial toaster and says, 'It's ready for you, {target}!' Slapstick only.",
     ]
     SELF_SLAPS = [
         "👋 {sender} tries to slap themself, misses, and high-fives the air!",
