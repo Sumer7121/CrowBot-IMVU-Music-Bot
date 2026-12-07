@@ -19,9 +19,11 @@ class SocialReactionsTests(unittest.TestCase):
         clock = [100.0]
         social = SocialReactions(clock=lambda: clock[0], cooldown=30)
         self.assertIsNotNone(social.mention("Alex", "hey CrowBot"))
+        self.assertIsNone(social.mention("Alex", "CrowBot"))
         self.assertIsNone(social.mention("Alex", "bot?"))
         clock[0] += 31
-        self.assertIsNotNone(social.mention("Alex", "bot?"))
+        self.assertIsNotNone(social.mention("Alex", "CrowBot"))
+        self.assertIsNone(social.mention("Alex", "bot?"))
 
     def test_no_command_or_false_positive(self):
         social = SocialReactions()

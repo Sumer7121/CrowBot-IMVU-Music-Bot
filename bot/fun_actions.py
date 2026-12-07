@@ -530,5 +530,5 @@ class FunActions:
     def flirt(self, arguments, sender):
         return self._act(arguments, sender, self.FLIRTS, self.SELF_FLIRTS, "!flirt <name>")
 
-    def help(self, arguments, sender):
+    def fun_menu(self, arguments, sender):
         return self.HELP
