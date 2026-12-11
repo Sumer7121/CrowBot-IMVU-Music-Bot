@@ -3,8 +3,7 @@
 CrowBot has **no primary room** in this interface. One Windows application
 controls as many independently connected IMVU room tabs as your PC can handle.
 Every room has a separate `RoomSession`, `MusicController`, `MusicQueue`,
-`CommandHandler`, local `RadioStreamServer` port, and
-`CloudflareTunnel` URL.
+`CommandHandler`, local `RadioStreamServer` port, and public HTTPS tunnel URL.
 
 ## Start
 
@@ -19,7 +18,7 @@ Every room has a separate `RoomSession`, `MusicController`, `MusicQueue`,
 7. Choose either room to view **its** public HTTPS radio URL, song queue and
    filtered logs; request a song with **PLAY IN SELECTED ROOM**.
 8. Use the table row's **DISCONNECT** to stop only that room's chat listener,
-   FFmpeg station and Cloudflare tunnel. Other connected rooms keep running.
+   FFmpeg station and public tunnel. Other connected rooms keep running.
 
 Your saved room IDs appear when CrowBot is restarted, **offline until you click
 CONNECT**. Remove one using **REMOVE SELECTED**. All rooms use one application,
@@ -215,7 +214,7 @@ For `!play <song>` and AutoDJ:
    download occurs.
 3. Copy the validated master into the **requesting room session's directory**.
    Room A and Room B receive **different playback files**, even for the same
-   song. They still have independent radio ports and Cloudflare URLs.
+   song. They still have independent radio ports and public stream URLs.
 4. The local YouTube HTTP server uses its own dynamically allocated port;
    each track URL contains its complete room/session file path. An HTTP
    **HEAD check** must return the staged MP3 before CrowBot announces it
@@ -247,7 +246,7 @@ not automatically evidence of a failed MP3. Troubleshoot actual FFmpeg
 - Confirm the bot is allowed to manage **Radio Streaming** in every room.
 - `Connected` means the IMVU radio LOAD was acknowledged, **not proof that a
   listener heard music**.
-- Select the room and check **ROOM LOGS** for Cloudflare errors, FFmpeg errors,
+- Select the room and check **ROOM LOGS** for tunnel errors, FFmpeg errors,
   `First song MP3 bytes received`, and `Connected radio listeners`.
 - `Playing · no listeners` means FFmpeg has audio but no active HTTP listener;
   inspect IMVU Radio in *that room*.
@@ -271,14 +270,23 @@ If tests fail, do not infer live dual-room operation from code alone. Save
 the trace and the corresponding room's logs for diagnosis.
 
 
-## Use stable named Cloudflare tunnels
+## Automatic no-account HTTPS tunnels
 
-Quick Tunnels can be rate-limited and do not guarantee uptime. CrowBot can use
-remotely managed Cloudflare Tunnels instead. Create one named tunnel and public
-hostname per radio port (for example, port 8765 for the first room and 8766 for
-the next). In Cloudflare Zero Trust, create each tunnel, add its public hostname,
-and route that hostname to the matching local service, such as
-`http://localhost:8765`. The domain must be active on your Cloudflare account.
+For ports without a named-tunnel entry, CrowBot automatically opens a free
+reverse SSH tunnel through [localhost.run](https://localhost.run/). It needs no
+Cloudflare account, domain, signup, or separate tunnel setup. Windows OpenSSH
+Client must be installed. Keep the CrowBot room connected so the SSH tunnel
+stays open; if the connection drops, CrowBot retries with increasing delays.
+The free HTTPS hostname is temporary and can change after reconnects, and free
+tunnels share bandwidth.
+
+## Optional stable Cloudflare named tunnels
+
+If you later add a domain to Cloudflare, CrowBot can use remotely managed named
+tunnels. Create one named tunnel and public hostname per radio port (for example,
+port 8765 for the first room and 8766 for the next). In Cloudflare Zero Trust,
+route each public hostname to the matching local service, such as
+`http://localhost:8765`.
 
 Save the tunnel token and matching public HTTPS hostname in the local,
 Git-ignored file `config/cloudflare_tunnels.json`:
@@ -296,11 +304,8 @@ Git-ignored file `config/cloudflare_tunnels.json`:
 }
 ```
 
-Create an entry for every room radio port you will connect. Do not commit this
-file or paste tunnel tokens into chat. CrowBot starts the named tunnel for a
-configured port and validates its public `/stream.mp3` endpoint before marking
-the room ready. Ports without entries continue using Quick Tunnels.
+Create an entry for every room radio port using named tunnels. Do not commit this
+file or paste tunnel tokens into chat. CrowBot validates each public
+`/stream.mp3` endpoint before marking the room ready. Ports without entries use
+the automatic localhost.run tunnel.
 
-Cloudflare Tunnel software is free; using a custom hostname requires a domain
-you control in Cloudflare. See the
-[Cloudflare named tunnel setup guide](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/).
