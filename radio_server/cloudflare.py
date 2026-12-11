@@ -389,7 +389,7 @@ class CloudflareTunnel(QObject):
 
     def _resolve_with_fresh_process(self, hostname):
         """
-        Resolve the Quick Tunnel hostname in a fresh Windows process.
+        Resolve the public tunnel hostname in a fresh Windows process.
 
         This intentionally avoids relying only on the long-running GUI
         process's resolver state. PowerShell is tried first. nslookup is
@@ -488,7 +488,7 @@ class CloudflareTunnel(QObject):
 
     def _probe_stream_with_fresh_process(self, stream_url):
         """
-        Validate the public Cloudflare stream with Windows curl.exe.
+        Validate the public audio stream with Windows curl.exe.
 
         curl.exe has already been proven on this machine to:
           - resolve the trycloudflare.com hostname,
@@ -677,7 +677,7 @@ class CloudflareTunnel(QObject):
                 f"{stream_message}"
             )
             print(
-                "[Tunnel] Quick Tunnel validated successfully: "
+                "[Tunnel] Public tunnel validated successfully: "
                 f"{stream_url}"
             )
 
