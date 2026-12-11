@@ -56,6 +56,7 @@ class CloudflareTunnel(QObject):
 
         self._reconnect_attempts = 0
         self._retry_timer = None
+        self._stop_requested = False
         self._named_tunnel_url = ""
         self._tunnel_provider = ""
 
@@ -64,11 +65,17 @@ class CloudflareTunnel(QObject):
     # =========================================================
 
     def is_running(self):
-        return (
+        process_running = (
             self.process is not None
             and self.process.poll() is None
             and self.running
         )
+        retry_pending = (
+            self._retry_timer is not None
+            and self._retry_timer.is_alive()
+            and not self._stop_requested
+        )
+        return process_running or retry_pending
 
     def get_public_url(self):
         with self._lock:
@@ -86,6 +93,7 @@ class CloudflareTunnel(QObject):
 
     def start(self, _retry=False):
         if not _retry:
+            self._stop_requested = False
             self._reconnect_attempts = 0
             if self._retry_timer is not None:
                 self._retry_timer.cancel()
@@ -377,11 +385,16 @@ class CloudflareTunnel(QObject):
         self.status_changed.emit(message)
         self._retry_timer = threading.Timer(
             delay,
-            self.start,
-            kwargs={"_retry": True},
+            self._retry_after_disconnect,
         )
         self._retry_timer.daemon = True
         self._retry_timer.start()
+
+    def _retry_after_disconnect(self):
+        self._retry_timer = None
+        if self._stop_requested:
+            return
+        self.start(_retry=True)
 
     # =========================================================
     # FRESH WINDOWS DNS CHECK
@@ -712,6 +725,7 @@ class CloudflareTunnel(QObject):
     # =========================================================
 
     def stop(self):
+        self._stop_requested = True
         self.running = False
 
         if self._retry_timer is not None:
@@ -743,6 +757,6 @@ class CloudflareTunnel(QObject):
         self.reader_thread = None
         self.validation_thread = None
 
-        self.status_changed.emit("Cloudflare tunnel stopped.")
+        self.status_changed.emit("Public tunnel stopped.")
 
         self.tunnel_stopped.emit()
