@@ -269,3 +269,38 @@ python -m unittest discover -s tests -p "test_*.py" -v
 
 If tests fail, do not infer live dual-room operation from code alone. Save
 the trace and the corresponding room's logs for diagnosis.
+
+
+## Use stable named Cloudflare tunnels
+
+Quick Tunnels can be rate-limited and do not guarantee uptime. CrowBot can use
+remotely managed Cloudflare Tunnels instead. Create one named tunnel and public
+hostname per radio port (for example, port 8765 for the first room and 8766 for
+the next). In Cloudflare Zero Trust, create each tunnel, add its public hostname,
+and route that hostname to the matching local service, such as
+`http://localhost:8765`. The domain must be active on your Cloudflare account.
+
+Save the tunnel token and matching public HTTPS hostname in the local,
+Git-ignored file `config/cloudflare_tunnels.json`:
+
+```json
+{
+  "8765": {
+    "token": "PASTE_THE_TUNNEL_TOKEN_LOCALLY",
+    "url": "https://radio1.example.com"
+  },
+  "8766": {
+    "token": "PASTE_THE_SECOND_TUNNEL_TOKEN_LOCALLY",
+    "url": "https://radio2.example.com"
+  }
+}
+```
+
+Create an entry for every room radio port you will connect. Do not commit this
+file or paste tunnel tokens into chat. CrowBot starts the named tunnel for a
+configured port and validates its public `/stream.mp3` endpoint before marking
+the room ready. Ports without entries continue using Quick Tunnels.
+
+Cloudflare Tunnel software is free; using a custom hostname requires a domain
+you control in Cloudflare. See the
+[Cloudflare named tunnel setup guide](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/).
