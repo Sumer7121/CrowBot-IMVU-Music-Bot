@@ -115,3 +115,6 @@ __pycache__/
 *.db
 *.sqlite
 *.sqlite3
+
+# Local Cloudflare named-tunnel credentials (never commit)
+config/cloudflare_tunnels.json
