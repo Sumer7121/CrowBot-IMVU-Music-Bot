@@ -51,6 +51,14 @@ class CloudflareTunnel(QObject):
         self._candidate_url = ""
         self._ready_emitted = False
 
+        # Cloudflare can temporarily rate-limit Quick Tunnel provisioning.
+        # Retry slowly and with jitter so room tunnels do not hammer the
+        # provisioning endpoint together.
+        self._quick_tunnel_retry_limit = 2
+        self._quick_tunnel_retry_attempts = 0
+        self._quick_tunnel_rate_limited = False
+        self._retry_timer = None
+
     # =========================================================
     # STATUS
     # =========================================================
@@ -76,7 +84,15 @@ class CloudflareTunnel(QObject):
     # START
     # =========================================================
 
-    def start(self):
+    def start(self, _retry=False):
+        if not _retry:
+            self._quick_tunnel_retry_attempts = 0
+            if self._retry_timer is not None:
+                self._retry_timer.cancel()
+                self._retry_timer = None
+
+        self._quick_tunnel_rate_limited = False
+
         if self.is_running():
             stream_url = self.get_stream_url()
 
@@ -168,6 +184,13 @@ class CloudflareTunnel(QObject):
                 if clean_line:
                     print(f"[Cloudflare] {clean_line}")
 
+                lowered_line = clean_line.lower()
+                if (
+                    "quick tunnel provisioning failed" in lowered_line
+                    and ("429" in lowered_line or "too many requests" in lowered_line)
+                ):
+                    self._quick_tunnel_rate_limited = True
+
                 match = pattern.search(clean_line)
                 if not match:
                     continue
@@ -216,7 +239,9 @@ class CloudflareTunnel(QObject):
                     self._candidate_url = ""
                     self._ready_emitted = False
 
-                if return_code != 0:
+                if return_code != 0 and self._quick_tunnel_rate_limited:
+                    self._schedule_quick_tunnel_retry()
+                elif return_code != 0:
                     self.tunnel_error.emit(
                         f"Cloudflare tunnel stopped with exit code {return_code}."
                     )
@@ -227,6 +252,36 @@ class CloudflareTunnel(QObject):
         except Exception as error:
             if self.running:
                 self.tunnel_error.emit(str(error))
+
+    def _schedule_quick_tunnel_retry(self):
+        if self._quick_tunnel_retry_attempts >= self._quick_tunnel_retry_limit:
+            self.tunnel_error.emit(
+                "Cloudflare refused Quick Tunnel provisioning with HTTP 429 "
+                "after two delayed retries. Stop repeated reconnect attempts "
+                "and try again later, or configure a named Cloudflare Tunnel."
+            )
+            return
+
+        self._quick_tunnel_retry_attempts += 1
+        retry_number = self._quick_tunnel_retry_attempts
+        base_delay = 120 if retry_number == 1 else 300
+        delay = base_delay + random.randint(5, 30)
+
+        message = (
+            "Cloudflare rate-limited Quick Tunnel creation (HTTP 429). "
+            f"Retrying once in about {delay} seconds "
+            f"({retry_number}/{self._quick_tunnel_retry_limit})."
+        )
+        print(f"[Cloudflare] {message}")
+        self.status_changed.emit(message)
+
+        self._retry_timer = threading.Timer(
+            delay,
+            self.start,
+            kwargs={"_retry": True},
+        )
+        self._retry_timer.daemon = True
+        self._retry_timer.start()
 
     # =========================================================
     # FRESH WINDOWS DNS CHECK
@@ -557,6 +612,12 @@ class CloudflareTunnel(QObject):
 
     def stop(self):
         self.running = False
+
+        if self._retry_timer is not None:
+            self._retry_timer.cancel()
+            self._retry_timer = None
+        self._quick_tunnel_retry_attempts = 0
+        self._quick_tunnel_rate_limited = False
 
         with self._lock:
             self.public_url = ""
