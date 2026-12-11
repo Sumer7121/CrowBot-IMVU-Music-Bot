@@ -1,5 +1,6 @@
 import json
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -53,14 +54,10 @@ class CloudflareTunnel(QObject):
         self._candidate_url = ""
         self._ready_emitted = False
 
-        # Cloudflare can temporarily rate-limit Quick Tunnel provisioning.
-        # Retry slowly and with jitter so room tunnels do not hammer the
-        # provisioning endpoint together.
-        self._quick_tunnel_retry_limit = 2
-        self._quick_tunnel_retry_attempts = 0
-        self._quick_tunnel_rate_limited = False
+        self._reconnect_attempts = 0
         self._retry_timer = None
         self._named_tunnel_url = ""
+        self._tunnel_provider = ""
 
     # =========================================================
     # STATUS
@@ -89,32 +86,18 @@ class CloudflareTunnel(QObject):
 
     def start(self, _retry=False):
         if not _retry:
-            self._quick_tunnel_retry_attempts = 0
+            self._reconnect_attempts = 0
             if self._retry_timer is not None:
                 self._retry_timer.cancel()
                 self._retry_timer = None
 
-        self._quick_tunnel_rate_limited = False
-
         if self.is_running():
             stream_url = self.get_stream_url()
-
             if stream_url and self._ready_emitted:
                 self.tunnel_started.emit(stream_url)
                 return False
-
             self.status_changed.emit(
-                "Cloudflare process is running; waiting for tunnel validation..."
-            )
-            return False
-
-        cloudflare_path = get_cloudflared_path()
-
-        if not cloudflare_path:
-            self.tunnel_error.emit(
-                "cloudflared.exe could not be found.\n\n"
-                "Expected installed location:\n"
-                "bin\\cloudflared.exe"
+                "Public tunnel process is running; waiting for stream validation..."
             )
             return False
 
@@ -126,41 +109,78 @@ class CloudflareTunnel(QObject):
             )
             return False
 
+        if named_config:
+            tunnel_client = get_cloudflared_path()
+            if not tunnel_client:
+                self.tunnel_error.emit(
+                    "cloudflared.exe is required for the configured named tunnel. "
+                    "Expected bin\\cloudflared.exe."
+                )
+                return False
+            command = [
+                str(tunnel_client),
+                "tunnel",
+                "--no-autoupdate",
+                "run",
+                "--token",
+                named_config["token"],
+            ]
+            self._named_tunnel_url = named_config["url"]
+            self._tunnel_provider = "Cloudflare named tunnel"
+            print(
+                "[Tunnel] Starting configured named tunnel for "
+                f"{self.local_url} at {self._named_tunnel_url}"
+            )
+        else:
+            ssh_client = shutil.which("ssh")
+            if not ssh_client:
+                self.tunnel_error.emit(
+                    "OpenSSH client was not found. Install the Windows "
+                    "OpenSSH Client feature, then restart CrowBot."
+                )
+                return False
+            try:
+                port = urlparse(self.local_url).port
+            except ValueError as error:
+                self.tunnel_error.emit(
+                    f"Invalid local radio URL {self.local_url!r}: {error}"
+                )
+                return False
+            if not port:
+                self.tunnel_error.emit(
+                    f"Local radio URL has no port: {self.local_url}"
+                )
+                return False
+            command = [
+                ssh_client,
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=20",
+                "-o", "ServerAliveInterval=60",
+                "-o", "ServerAliveCountMax=3",
+                "-o", "StrictHostKeyChecking=accept-new",
+                "-R", f"80:127.0.0.1:{port}",
+                "nokey@localhost.run",
+            ]
+            self._named_tunnel_url = ""
+            self._tunnel_provider = "localhost.run"
+            print(
+                f"[Tunnel] Starting free localhost.run HTTPS tunnel "
+                f"for {self.local_url} over SSH."
+            )
+
         with self._lock:
             self.public_url = ""
             self._candidate_url = ""
             self._ready_emitted = False
 
-        self.status_changed.emit("Starting Cloudflare tunnel...")
+        self.status_changed.emit(
+            f"Starting {self._tunnel_provider} for this room..."
+        )
 
         try:
             creation_flags = 0
             if hasattr(subprocess, "CREATE_NO_WINDOW"):
                 creation_flags = subprocess.CREATE_NO_WINDOW
-
-            if named_config:
-                command = [
-                    str(cloudflare_path),
-                    "tunnel",
-                    "--no-autoupdate",
-                    "run",
-                    "--token",
-                    named_config["token"],
-                ]
-                self._named_tunnel_url = named_config["url"]
-                print(
-                    "[Cloudflare] Starting named tunnel for "
-                    f"{self.local_url} at {self._named_tunnel_url}"
-                )
-            else:
-                command = [
-                    str(cloudflare_path),
-                    "tunnel",
-                    "--url",
-                    self.local_url,
-                    "--no-autoupdate",
-                ]
-                self._named_tunnel_url = ""
 
             self.process = subprocess.Popen(
                 command,
@@ -173,12 +193,10 @@ class CloudflareTunnel(QObject):
                 bufsize=1,
                 creationflags=creation_flags,
             )
-
             self.running = True
-
             self.reader_thread = threading.Thread(
                 target=self._read_output,
-                name="CloudflareOutputReader",
+                name="PublicTunnelOutputReader",
                 daemon=True,
             )
             self.reader_thread.start()
@@ -199,7 +217,6 @@ class CloudflareTunnel(QObject):
                 self.validation_thread.start()
 
             return True
-
         except Exception as error:
             self.process = None
             self.running = False
@@ -262,9 +279,7 @@ class CloudflareTunnel(QObject):
             if not self.process or not self.process.stdout:
                 return
 
-            pattern = re.compile(
-                r"https://[a-zA-Z0-9-]+\.trycloudflare\.com"
-            )
+            pattern = re.compile(r"https://[A-Za-z0-9.-]+")
 
             for line in self.process.stdout:
                 if not self.running:
@@ -273,20 +288,20 @@ class CloudflareTunnel(QObject):
                 clean_line = line.strip()
 
                 if clean_line:
-                    print(f"[Cloudflare] {clean_line}")
-
-                lowered_line = clean_line.lower()
-                if (
-                    "quick tunnel provisioning failed" in lowered_line
-                    and ("429" in lowered_line or "too many requests" in lowered_line)
-                ):
-                    self._quick_tunnel_rate_limited = True
+                    print(f"[Tunnel] {clean_line}")
 
                 match = pattern.search(clean_line)
                 if not match:
                     continue
 
                 candidate_url = match.group(0).rstrip("/")
+                hostname = (urlparse(candidate_url).hostname or "").lower()
+                if self._tunnel_provider == "localhost.run" and not (
+                    hostname.endswith(".lhr.life")
+                    or hostname.endswith(".localhost.run")
+                    or hostname.endswith(".lhr.rocks")
+                ):
+                    continue
 
                 with self._lock:
                     already_testing = (
@@ -306,7 +321,7 @@ class CloudflareTunnel(QObject):
                     continue
 
                 self.status_changed.emit(
-                    "Cloudflare URL received. Waiting for public availability..."
+                    f"{self._tunnel_provider} URL received; validating the public audio stream..."
                 )
 
                 self.validation_thread = threading.Thread(
@@ -330,42 +345,36 @@ class CloudflareTunnel(QObject):
                     self._candidate_url = ""
                     self._ready_emitted = False
 
-                if return_code != 0 and self._quick_tunnel_rate_limited:
-                    self._schedule_quick_tunnel_retry()
-                elif return_code != 0:
-                    self.tunnel_error.emit(
-                        f"Cloudflare tunnel stopped with exit code {return_code}."
-                    )
+                if return_code != 0:
+                    self._schedule_reconnect(return_code)
                 else:
-                    self.status_changed.emit("Cloudflare tunnel stopped.")
+                    self.status_changed.emit("Public tunnel stopped.")
                     self.tunnel_stopped.emit()
 
         except Exception as error:
             if self.running:
                 self.tunnel_error.emit(str(error))
 
-    def _schedule_quick_tunnel_retry(self):
-        if self._quick_tunnel_retry_attempts >= self._quick_tunnel_retry_limit:
+    def _schedule_reconnect(self, return_code):
+        delays = (15, 30, 60, 120, 300)
+        attempt = self._reconnect_attempts
+        if attempt >= len(delays):
             self.tunnel_error.emit(
-                "Cloudflare refused Quick Tunnel provisioning with HTTP 429 "
-                "after two delayed retries. Stop repeated reconnect attempts "
-                "and try again later, or configure a named Cloudflare Tunnel."
+                f"{self._tunnel_provider or 'Public tunnel'} stopped "
+                f"with exit code {return_code} after automatic reconnects. "
+                "Reconnect this room from CrowBot when the tunnel service is available."
             )
             return
 
-        self._quick_tunnel_retry_attempts += 1
-        retry_number = self._quick_tunnel_retry_attempts
-        base_delay = 120 if retry_number == 1 else 300
-        delay = base_delay + random.randint(5, 30)
-
+        self._reconnect_attempts += 1
+        delay = delays[attempt]
         message = (
-            "Cloudflare rate-limited Quick Tunnel creation (HTTP 429). "
-            f"Retrying once in about {delay} seconds "
-            f"({retry_number}/{self._quick_tunnel_retry_limit})."
+            f"{self._tunnel_provider or 'Public tunnel'} disconnected "
+            f"(exit {return_code}); retrying in {delay} seconds "
+            f"({attempt + 1}/{len(delays)})."
         )
-        print(f"[Cloudflare] {message}")
+        print(f"[Tunnel] {message}")
         self.status_changed.emit(message)
-
         self._retry_timer = threading.Timer(
             delay,
             self.start,
@@ -614,7 +623,7 @@ class CloudflareTunnel(QObject):
                     return
 
             print(
-                f"[Cloudflare] Validation {attempt}/{max_attempts}: "
+                f"[Tunnel] Validation {attempt}/{max_attempts}: "
                 f"fresh DNS check for {hostname}"
             )
 
@@ -623,7 +632,7 @@ class CloudflareTunnel(QObject):
             if not dns_ok:
                 last_error = dns_message
                 print(
-                    f"[Cloudflare] Validation not ready: {last_error}"
+                    f"[Tunnel] Validation not ready: {last_error}"
                 )
 
                 if attempt < max_attempts:
@@ -631,9 +640,9 @@ class CloudflareTunnel(QObject):
 
                 continue
 
-            print(f"[Cloudflare] {dns_message}")
+            print(f"[Tunnel] {dns_message}")
             print(
-                f"[Cloudflare] DNS resolved. Testing public stream: "
+                f"[Tunnel] DNS resolved. Testing public stream: "
                 f"{stream_url}"
             )
 
@@ -644,7 +653,7 @@ class CloudflareTunnel(QObject):
             if not stream_ok:
                 last_error = stream_message
                 print(
-                    f"[Cloudflare] Public stream not ready: {last_error}"
+                    f"[Tunnel] Public stream not ready: {last_error}"
                 )
 
                 if attempt < max_attempts:
@@ -661,13 +670,14 @@ class CloudflareTunnel(QObject):
 
                 self.public_url = candidate_url
                 self._ready_emitted = True
+                self._reconnect_attempts = 0
 
             print(
-                f"[Cloudflare] Public stream returned audio: "
+                f"[Tunnel] Public stream returned audio: "
                 f"{stream_message}"
             )
             print(
-                "[Cloudflare] Quick Tunnel validated successfully: "
+                "[Tunnel] Quick Tunnel validated successfully: "
                 f"{stream_url}"
             )
 
@@ -683,17 +693,17 @@ class CloudflareTunnel(QObject):
                 return
 
         message = (
-            "Cloudflare Quick Tunnel is still running, but its public "
-            "stream did not become reachable within the validation window.\n\n"
+            f"{self._tunnel_provider or 'Public tunnel'} is running, but its "
+            "public stream did not become reachable within the validation window.\n\n"
             f"URL: {candidate_url}\n"
             f"Last error: {last_error}\n\n"
-            "The tunnel was NOT restarted."
+            "The tunnel was not restarted."
         )
 
-        print(f"[Cloudflare] {message}")
+        print(f"[Tunnel] {message}")
 
         self.status_changed.emit(
-            "Cloudflare tunnel is running but public stream validation timed out."
+            "Public tunnel is running but stream validation timed out."
         )
         self.tunnel_error.emit(message)
 
@@ -707,8 +717,7 @@ class CloudflareTunnel(QObject):
         if self._retry_timer is not None:
             self._retry_timer.cancel()
             self._retry_timer = None
-        self._quick_tunnel_retry_attempts = 0
-        self._quick_tunnel_rate_limited = False
+        self._reconnect_attempts = 0
 
         with self._lock:
             self.public_url = ""
