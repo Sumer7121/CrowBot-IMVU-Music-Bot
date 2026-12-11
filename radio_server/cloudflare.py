@@ -1,3 +1,4 @@
+import json
 import re
 import socket
 import subprocess
@@ -5,6 +6,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from PySide6.QtCore import QObject, Signal
 
@@ -58,6 +60,7 @@ class CloudflareTunnel(QObject):
         self._quick_tunnel_retry_attempts = 0
         self._quick_tunnel_rate_limited = False
         self._retry_timer = None
+        self._named_tunnel_url = ""
 
     # =========================================================
     # STATUS
@@ -115,6 +118,14 @@ class CloudflareTunnel(QObject):
             )
             return False
 
+        try:
+            named_config = self._load_named_tunnel_config()
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            self.tunnel_error.emit(
+                "Invalid config/cloudflare_tunnels.json: " + str(error)
+            )
+            return False
+
         with self._lock:
             self.public_url = ""
             self._candidate_url = ""
@@ -127,14 +138,32 @@ class CloudflareTunnel(QObject):
             if hasattr(subprocess, "CREATE_NO_WINDOW"):
                 creation_flags = subprocess.CREATE_NO_WINDOW
 
-            self.process = subprocess.Popen(
-                [
+            if named_config:
+                command = [
+                    str(cloudflare_path),
+                    "tunnel",
+                    "--no-autoupdate",
+                    "run",
+                    "--token",
+                    named_config["token"],
+                ]
+                self._named_tunnel_url = named_config["url"]
+                print(
+                    "[Cloudflare] Starting named tunnel for "
+                    f"{self.local_url} at {self._named_tunnel_url}"
+                )
+            else:
+                command = [
                     str(cloudflare_path),
                     "tunnel",
                     "--url",
                     self.local_url,
                     "--no-autoupdate",
-                ],
+                ]
+                self._named_tunnel_url = ""
+
+            self.process = subprocess.Popen(
+                command,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
@@ -154,6 +183,21 @@ class CloudflareTunnel(QObject):
             )
             self.reader_thread.start()
 
+            if named_config:
+                candidate_url = named_config["url"]
+                with self._lock:
+                    self._candidate_url = candidate_url
+                self.status_changed.emit(
+                    "Named Cloudflare tunnel connected; validating its public stream..."
+                )
+                self.validation_thread = threading.Thread(
+                    target=self._validate_candidate,
+                    args=(candidate_url,),
+                    name="CloudflareNamedTunnelValidator",
+                    daemon=True,
+                )
+                self.validation_thread.start()
+
             return True
 
         except Exception as error:
@@ -161,6 +205,53 @@ class CloudflareTunnel(QObject):
             self.running = False
             self.tunnel_error.emit(str(error))
             return False
+
+    def _load_named_tunnel_config(self):
+        """Return the named tunnel config for this radio port, if configured."""
+        config_path = (
+            get_application_directory()
+            / "config"
+            / "cloudflare_tunnels.json"
+        )
+        if not config_path.exists():
+            return None
+
+        with open(config_path, "r", encoding="utf-8") as config_file:
+            configs = json.load(config_file)
+
+        if not isinstance(configs, dict):
+            raise ValueError("The file must contain a JSON object keyed by radio port.")
+
+        try:
+            port = str(urlparse(self.local_url).port or "")
+        except ValueError as error:
+            raise ValueError(f"Invalid local radio URL: {self.local_url}") from error
+
+        config = configs.get(port)
+        if config is None:
+            return None
+        if not isinstance(config, dict):
+            raise ValueError(f"Port {port} must map to an object with token and url.")
+
+        token = str(config.get("token") or "").strip()
+        public_url = str(config.get("url") or "").strip().rstrip("/")
+        parsed_url = urlparse(public_url)
+
+        if not token:
+            raise ValueError(f"Missing tunnel token for radio port {port}.")
+        if (
+            parsed_url.scheme != "https"
+            or not parsed_url.netloc
+            or parsed_url.path not in ("", "/")
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise ValueError(
+                f"Port {port} url must be an HTTPS hostname, "
+                "for example https://radio.example.com."
+            )
+
+        return {"token": token, "url": public_url}
 
     # =========================================================
     # CLOUDFLARED OUTPUT
