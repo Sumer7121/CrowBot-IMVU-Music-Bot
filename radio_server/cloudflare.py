@@ -143,44 +143,18 @@ class CloudflareTunnel(QObject):
                 f"{self.local_url} at {self._named_tunnel_url}"
             )
         else:
-            ssh_client = shutil.which("ssh")
             quick_client = get_cloudflared_path()
-            self._named_tunnel_url = ""
-            # First attempt is localhost.run; on a failed startup alternate
-            # with the bundled account-free Cloudflare quick tunnel, if present.
-            use_quick = bool(quick_client and (
-                not ssh_client or self._reconnect_attempts % 2 == 1
-            ))
-            if use_quick:
-                command = [
-                    str(quick_client), "tunnel", "--url", self.local_url,
-                    "--no-autoupdate",
-                ]
-                self._tunnel_provider = "Cloudflare quick tunnel"
-            elif ssh_client:
-                try:
-                    port = urlparse(self.local_url).port
-                except ValueError as error:
-                    self.tunnel_error.emit(f"Invalid local radio URL: {error}")
-                    return False
-                if not port:
-                    self.tunnel_error.emit(f"No port in {self.local_url}")
-                    return False
-                command = [
-                    ssh_client,
-                    "-o", "BatchMode=yes",
-                    "-o", "ConnectTimeout=20",
-                    "-o", "ExitOnForwardFailure=yes",
-                    "-o", "ServerAliveInterval=60",
-                    "-o", "ServerAliveCountMax=3",
-                    "-o", "StrictHostKeyChecking=accept-new",
-                    "-R", f"80:127.0.0.1:{port}",
-                    "nokey@localhost.run",
-                ]
-                self._tunnel_provider = "localhost.run"
-            else:
-                self.tunnel_error.emit("Neither OpenSSH nor cloudflared.exe was found.")
+            if not quick_client:
+                self.tunnel_error.emit(
+                    "cloudflared.exe was not found. Install it or place it in bin\\cloudflared.exe."
+                )
                 return False
+            self._named_tunnel_url = ""
+            self._tunnel_provider = "Cloudflare quick tunnel"
+            command = [
+                str(quick_client), "tunnel", "--url", self.local_url,
+                "--no-autoupdate",
+            ]
             print(f"[Tunnel] Starting {self._tunnel_provider} for {self.local_url}.")
 
         with self._lock:
@@ -304,37 +278,13 @@ class CloudflareTunnel(QObject):
         }
 
     def _candidate_from_output(self, line):
-        """Only trust an actual SSH forwarding announcement, not the banner.
-
-        localhost.run prints administrative and support links before it prints
-        the assigned hostname. The real announcement identifies the same host
-        twice: '<host> tunneled with tls termination, https://<host>'.
-        """
-        if self._named_tunnel_url:
-            return ""  # The configured named tunnel is validated separately.
-        if self._tunnel_provider == "Cloudflare quick tunnel":
-            # Cloudflare emits the random trycloudflare hostname in its logs.
-            # Do not accept its documentation URL or the apex service domain.
-            match = re.search(r"https://([a-z0-9-]+\.trycloudflare\.com)(?=$|[\s/|])",
-                              line, re.IGNORECASE)
-            return "https://" + match.group(1).lower() if match else ""
-        if self._tunnel_provider != "localhost.run":
+        """Accept only the assigned Cloudflare Quick Tunnel HTTPS hostname."""
+        if self._named_tunnel_url or self._tunnel_provider != "Cloudflare quick tunnel":
             return ""
-        # Strip terminal colour codes before matching the announcement.
         line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
-        match = re.search(
-            r"(?P<host>[a-z0-9][a-z0-9.-]*)\s+tunneled\s+with\s+"
-            r"[^\r\n]*?https://(?P=host)(?=$|[\s/,|])",
-            line, re.IGNORECASE,
-        )
-        if not match:
-            return ""
-        hostname = match.group("host").lower()
-        if self._is_service_hostname(hostname):
-            return ""
-        if not hostname.endswith((".lhr.life", ".localhost.run", ".lhr.rocks")):
-            return ""
-        return "https://" + hostname
+        match = re.search(r"https://([a-z0-9-]+\.trycloudflare\.com)(?=$|[\s/|])",
+                          line, re.IGNORECASE)
+        return "https://" + match.group(1).lower() if match else ""
 
     def _cancel_startup_timer(self):
         if self._startup_timer is not None:
@@ -359,7 +309,7 @@ class CloudflareTunnel(QObject):
             provider = self._tunnel_provider
             received_url = bool(self._candidate_url)
         reason = "stream did not validate" if received_url else "no public URL was assigned"
-        message = f"{provider} startup timed out: {reason}; reconnecting with backup when available."
+        message = f"{provider} startup timed out: {reason}; retrying Cloudflare."
         print("[Tunnel] " + message)
         self.status_changed.emit(message)
         try:
@@ -618,7 +568,7 @@ class CloudflareTunnel(QObject):
             return
 
         max_attempts = 90
-        retry_delay_seconds = 1.0
+        retry_delay_seconds = 5.0
         last_error = ""
 
         for attempt in range(1, max_attempts + 1):

@@ -273,12 +273,13 @@ the trace and the corresponding room's logs for diagnosis.
 ## Automatic no-account HTTPS tunnels
 
 For ports without a named-tunnel entry, CrowBot automatically opens a free
-reverse SSH tunnel through [localhost.run](https://localhost.run/). It needs no
-Cloudflare account, domain, signup, or separate tunnel setup. Windows OpenSSH
-Client must be installed. Keep the CrowBot room connected so the SSH tunnel
-stays open; if the connection drops, CrowBot retries with increasing delays.
-The free HTTPS hostname is temporary and can change after reconnects, and free
-tunnels share bandwidth.
+[Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
+No Cloudflare account, token, domain or separate tunnel setup is required.
+CrowBot needs cloudflared.exe in bin, the application directory, or PATH.
+Keep the room connected so cloudflared stays running. If a tunnel fails,
+CrowBot retries Cloudflare with increasing delays; it never launches SSH
+or localhost.run. A new hostname may need time to resolve, and quick tunnels
+have no uptime guarantee. Only a verified MP3 stream is sent to IMVU.
 
 ## Optional stable Cloudflare named tunnels
 
@@ -307,5 +308,5 @@ Git-ignored file `config/cloudflare_tunnels.json`:
 Create an entry for every room radio port using named tunnels. Do not commit this
 file or paste tunnel tokens into chat. CrowBot validates each public
 `/stream.mp3` endpoint before marking the room ready. Ports without entries use
-the automatic localhost.run tunnel.
+the automatic Cloudflare Quick Tunnel.
 

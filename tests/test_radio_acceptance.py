@@ -11,7 +11,7 @@ from radio_server.cloudflare import CloudflareTunnel
 class TunnelURLSelectionTests(unittest.TestCase):
     def setUp(self):
         self.tunnel = CloudflareTunnel()
-        self.tunnel._tunnel_provider = "localhost.run"
+        self.tunnel._tunnel_provider = "Cloudflare quick tunnel"
 
     def test_admin_banner_is_ignored(self):
         self.assertEqual(self.tunnel._candidate_from_output(
@@ -24,10 +24,10 @@ class TunnelURLSelectionTests(unittest.TestCase):
                      "Visit https://nextfe.localhost.run"):
             self.assertEqual(self.tunnel._candidate_from_output(line), "")
 
-    def test_actual_forwarding_announcement_is_accepted(self):
+    def test_localhost_run_forwarding_announcement_is_ignored(self):
         self.assertEqual(self.tunnel._candidate_from_output(
             "937b45dd3c3a58.lhr.life tunneled with tls termination, https://937b45dd3c3a58.lhr.life"
-        ), "https://937b45dd3c3a58.lhr.life")
+        ), "")
 
     def test_admin_not_accepted_even_with_forwarding_words(self):
         self.assertEqual(self.tunnel._candidate_from_output(
@@ -56,7 +56,7 @@ class TunnelStartupTests(unittest.TestCase):
     def test_stalled_process_is_terminated(self):
         tunnel = CloudflareTunnel()
         tunnel.running = True
-        tunnel._tunnel_provider = "localhost.run"
+        tunnel._tunnel_provider = "Cloudflare quick tunnel"
         process = MagicMock()
         process.poll.return_value = None
         tunnel.process = process
@@ -87,22 +87,35 @@ class TunnelStartupTests(unittest.TestCase):
         tunnel._startup_timed_out(process, "")
         process.terminate.assert_not_called()
 
-    def test_retry_switches_to_quick_tunnel_if_available(self):
+    def test_initial_start_and_every_retry_use_only_cloudflare(self):
+        for attempt in (0, 1, 2, 3, 4, 5):
+            with self.subTest(attempt=attempt):
+                tunnel = CloudflareTunnel()
+                tunnel._reconnect_attempts = attempt
+                process = MagicMock()
+                with (
+                    patch.object(tunnel, "_load_named_tunnel_config", return_value=None),
+                    patch("radio_server.cloudflare.shutil.which", return_value="ssh.exe"),
+                    patch("radio_server.cloudflare.get_cloudflared_path", return_value="cloudflared.exe"),
+                    patch("radio_server.cloudflare.subprocess.Popen", return_value=process) as popen,
+                    patch("radio_server.cloudflare.threading.Timer"),
+                    patch("radio_server.cloudflare.threading.Thread"),
+                ):
+                    self.assertTrue(tunnel.start(_retry=attempt > 0))
+                    self.assertEqual(tunnel._tunnel_provider, "Cloudflare quick tunnel")
+                    self.assertEqual(popen.call_args.args[0][0], "cloudflared.exe")
+                    self.assertIn(tunnel.local_url, popen.call_args.args[0])
+                    self.assertNotIn("nokey@localhost.run", popen.call_args.args[0])
+
+    def test_missing_cloudflared_never_falls_back_to_ssh(self):
         tunnel = CloudflareTunnel()
-        tunnel._reconnect_attempts = 1
-        process = MagicMock()
         with (
             patch.object(tunnel, "_load_named_tunnel_config", return_value=None),
-            patch("radio_server.cloudflare.shutil.which", return_value="ssh.exe"),
-            patch("radio_server.cloudflare.get_cloudflared_path", return_value="cloudflared.exe"),
-            patch("radio_server.cloudflare.subprocess.Popen", return_value=process) as popen,
-            patch("radio_server.cloudflare.threading.Timer"),
-            patch("radio_server.cloudflare.threading.Thread"),
+            patch("radio_server.cloudflare.get_cloudflared_path", return_value=None),
+            patch("radio_server.cloudflare.subprocess.Popen") as popen,
         ):
-            self.assertTrue(tunnel.start(_retry=True))
-            self.assertEqual(tunnel._tunnel_provider, "Cloudflare quick tunnel")
-            self.assertEqual(popen.call_args.args[0][0], "cloudflared.exe")
-            self.assertIn(tunnel.local_url, popen.call_args.args[0])
+            self.assertFalse(tunnel.start())
+            popen.assert_not_called()
 
 class DNSValidationTests(unittest.TestCase):
     def test_google_fallback_if_system_dns_returns_nxdomain(self):

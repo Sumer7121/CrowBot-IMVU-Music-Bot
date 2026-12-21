@@ -135,6 +135,18 @@ class BotAuditTests(unittest.TestCase):
         controller.add_song({"url": "http://local/c.mp3", "title": "C"})
         return controller, radio
 
+    def test_tunnel_status_distinguishes_retry_connect_and_validation(self):
+        hub = MagicMock()
+        hub._current.return_value = True
+        hub.states = {"111-1": "Tunnel disconnected"}
+        for message, state in (
+            ("Cloudflare quick tunnel disconnected (exit 1); retrying in 15 seconds", "Reconnecting tunnel"),
+            ("Starting Cloudflare quick tunnel for this room...", "Connecting tunnel"),
+            ("Cloudflare quick tunnel URL received; allowing up to 180 seconds for DNS and MP3 validation...", "Validating radio"),
+        ):
+            MultiRoomHub._tunnel_status(hub, "111-1", 1, message)
+            self.assertEqual(hub.states["111-1"], state)
+
     def test_radio_reload_still_advances_on_public_eof(self):
         controller, radio = self.controller()
         previous = controller._radio_generation

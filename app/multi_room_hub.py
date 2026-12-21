@@ -340,6 +340,16 @@ class MultiRoomHub(QObject):
 
     @Slot(str, int, str)
     def _tunnel_status(self, room_id, epoch, message):
+        if not self._current(room_id, epoch):
+            return
+        status = message.lower()
+        if "retrying" in status or "reconnecting" in status:
+            self.states[room_id] = "Reconnecting tunnel"
+        elif status.startswith("starting "):
+            self.states[room_id] = "Connecting tunnel"
+        elif ("url received" in status or "validating" in status
+              or "stream validation" in status):
+            self.states[room_id] = "Validating radio"
         self._session_event(room_id, epoch, "Tunnel: " + message)
 
     @Slot(str, int)
