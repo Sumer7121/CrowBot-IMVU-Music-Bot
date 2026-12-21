@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import re
 import shutil
@@ -210,11 +211,7 @@ class CloudflareTunnel(QObject):
             self.running = True
             process = self.process
             if not named_config:
-                self._startup_timer = threading.Timer(
-                    75, self._startup_timed_out, args=(process,)
-                )
-                self._startup_timer.daemon = True
-                self._startup_timer.start()
+                self._arm_startup_timer(process, "", 75)
             self.reader_thread = threading.Thread(
                 target=self._read_output,
                 args=(process,),
@@ -344,10 +341,20 @@ class CloudflareTunnel(QObject):
             self._startup_timer.cancel()
             self._startup_timer = None
 
-    def _startup_timed_out(self, process):
+    def _arm_startup_timer(self, process, candidate_url, seconds):
+        self._cancel_startup_timer()
+        self._startup_timer = threading.Timer(
+            seconds, self._startup_timed_out, args=(process, candidate_url)
+        )
+        self._startup_timer.daemon = True
+        self._startup_timer.start()
+
+    def _startup_timed_out(self, process, expected_candidate=None):
         with self._lock:
             if (self._stop_requested or not self.running or self._ready_emitted
-                    or self.process is not process or process.poll() is not None):
+                    or self.process is not process or process.poll() is not None
+                    or (expected_candidate is not None
+                        and expected_candidate != self._candidate_url)):
                 return
             provider = self._tunnel_provider
             received_url = bool(self._candidate_url)
@@ -404,8 +411,12 @@ class CloudflareTunnel(QObject):
                 if already_testing or already_ready:
                     continue
 
+                # A hostname is progress. Give DNS and connector registration
+                # their own grace period rather than killing the new tunnel at
+                # the original no-hostname deadline.
+                self._arm_startup_timer(process, candidate_url, 180)
                 self.status_changed.emit(
-                    f"{self._tunnel_provider} URL received; validating the public audio stream..."
+                    f"{self._tunnel_provider} URL received; allowing up to 180 seconds for DNS and MP3 validation..."
                 )
 
                 self.validation_thread = threading.Thread(
@@ -478,99 +489,48 @@ class CloudflareTunnel(QObject):
     # =========================================================
 
     def _resolve_with_fresh_process(self, hostname):
-        """
-        Resolve the public tunnel hostname in a fresh Windows process.
+        """Try the system DNS, Google and Cloudflare without changing Windows settings.
 
-        This intentionally avoids relying only on the long-running GUI
-        process's resolver state. PowerShell is tried first. nslookup is
-        used as a fallback.
+        A newly allocated hostname may be cached as NXDOMAIN at only one
+        resolver. Require a real IP answer, then still require curl's normal
+        HTTPS GET to work before advertising the URL to IMVU.
         """
-        creation_flags = 0
-        if hasattr(subprocess, "CREATE_NO_WINDOW"):
-            creation_flags = subprocess.CREATE_NO_WINDOW
-
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         safe_hostname = hostname.replace("'", "''")
-
-        powershell_command = (
-            "$ErrorActionPreference='Stop'; "
-            f"$r=Resolve-DnsName -Name '{safe_hostname}' "
-            "-Type A -DnsOnly -ErrorAction Stop; "
-            "$ips=@($r | Where-Object {$_.IPAddress} | "
-            "Select-Object -ExpandProperty IPAddress); "
-            "if ($ips.Count -eq 0) { exit 2 }; "
-            "$ips -join ','"
-        )
-
-        try:
-            result = subprocess.run(
-                [
-                    "powershell.exe",
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    powershell_command,
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-                creationflags=creation_flags,
+        errors = []
+        for resolver in (None, "8.8.8.8", "1.1.1.1"):
+            server_arg = f"-Server '{resolver}' " if resolver else ""
+            command = (
+                "$ErrorActionPreference='Stop'; "
+                f"$r=Resolve-DnsName -Name '{safe_hostname}' "
+                f"{server_arg}-Type A -DnsOnly -ErrorAction Stop; "
+                "$ips=@($r | Where-Object {$_.IPAddress} | "
+                "Select-Object -ExpandProperty IPAddress); "
+                "if ($ips.Count -eq 0) { exit 2 }; "
+                "$ips -join ','"
             )
-
-            output = (result.stdout or "").strip()
-
-            if result.returncode == 0 and output:
-                return True, f"PowerShell DNS: {output}"
-
-            ps_error = (result.stderr or "").strip()
-
-        except Exception as error:
-            ps_error = str(error)
-
-        try:
-            result = subprocess.run(
-                ["nslookup.exe", hostname, "1.1.1.1"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=10,
-                creationflags=creation_flags,
-            )
-
-            combined = (
-                (result.stdout or "") + "\n" + (result.stderr or "")
-            ).strip()
-
-            lowered = combined.lower()
-
-            failed_markers = (
-                "non-existent domain",
-                "can't find",
-                "server failed",
-                "timed out",
-                "no response from server",
-            )
-
-            if (
-                result.returncode == 0
-                and combined
-                and not any(marker in lowered for marker in failed_markers)
-            ):
-                return True, "nslookup DNS resolved successfully"
-
-            return False, (
-                f"PowerShell DNS failed: {ps_error or 'no result'}; "
-                f"nslookup failed: {combined or 'no result'}"
-            )
-
-        except Exception as error:
-            return False, (
-                f"PowerShell DNS failed: {ps_error or 'no result'}; "
-                f"nslookup error: {error}"
-            )
+            label = resolver or "system DNS"
+            try:
+                result = subprocess.run(
+                    ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+                     "-Command", command],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=6, creationflags=creation_flags,
+                )
+                addresses = []
+                if result.returncode == 0:
+                    for value in result.stdout.strip().split(","):
+                        try:
+                            addresses.append(str(ipaddress.ip_address(value.strip())))
+                        except ValueError:
+                            continue
+                    if addresses:
+                        return True, f"{label} resolved: " + ", ".join(addresses)
+                errors.append(f"{label}: " + (result.stderr.strip().splitlines()[0]
+                              if result.stderr.strip() else "no valid IP answer"))
+            except (OSError, subprocess.SubprocessError) as error:
+                errors.append(f"{label}: {error}")
+        return False, "; ".join(errors)
 
     # =========================================================
     # PUBLIC STREAM CHECK IN FRESH PROCESS
@@ -628,10 +588,13 @@ class CloudflareTunnel(QObject):
                     return False, "Tunnel stopped during curl validation."
                 status, _, content_type = result.stdout.strip().partition("\n")
                 content_type = content_type.split(";", 1)[0].strip().lower()
+                if status and status != "000" and status != "200":
+                    hint = " (connector unavailable or old tunnel URL)" if status == "530" else ""
+                    return False, f"Public stream HTTP status {status}{hint}; expected 200 audio"
                 if result.returncode not in (0, 28):
                     return False, result.stderr.strip() or f"curl exit {result.returncode}"
                 if status != "200":
-                    return False, f"Public stream HTTP status {status or 'unknown'} (expected 200)"
+                    return False, "Public stream HTTP status unknown (expected 200)"
                 if content_type not in ("audio/mpeg", "audio/mp3", "audio/mpeg3", "audio/x-mp3"):
                     return False, f"Public URL returned {content_type or 'no Content-Type'}, not MP3 audio"
                 data = body_path.read_bytes() if body_path.exists() else b""

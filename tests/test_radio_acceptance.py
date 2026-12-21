@@ -77,6 +77,16 @@ class TunnelStartupTests(unittest.TestCase):
         tunnel._startup_timed_out(process)
         process.terminate.assert_not_called()
 
+    def test_old_no_url_watchdog_does_not_kill_new_candidate(self):
+        tunnel = CloudflareTunnel()
+        tunnel.running = True
+        process = MagicMock()
+        process.poll.return_value = None
+        tunnel.process = process
+        tunnel._candidate_url = "https://new.trycloudflare.com"
+        tunnel._startup_timed_out(process, "")
+        process.terminate.assert_not_called()
+
     def test_retry_switches_to_quick_tunnel_if_available(self):
         tunnel = CloudflareTunnel()
         tunnel._reconnect_attempts = 1
@@ -93,6 +103,26 @@ class TunnelStartupTests(unittest.TestCase):
             self.assertEqual(tunnel._tunnel_provider, "Cloudflare quick tunnel")
             self.assertEqual(popen.call_args.args[0][0], "cloudflared.exe")
             self.assertIn(tunnel.local_url, popen.call_args.args[0])
+
+class DNSValidationTests(unittest.TestCase):
+    def test_google_fallback_if_system_dns_returns_nxdomain(self):
+        tunnel = CloudflareTunnel()
+        answers = [
+            subprocess.CompletedProcess([], 1, "", "NXDOMAIN"),
+            subprocess.CompletedProcess([], 0, "104.16.231.132,104.16.230.132", ""),
+        ]
+        with patch("radio_server.cloudflare.subprocess.run", side_effect=answers) as run:
+            ok, message = tunnel._resolve_with_fresh_process("radio.trycloudflare.com")
+        self.assertTrue(ok)
+        self.assertIn("8.8.8.8", message)
+        self.assertIn("8.8.8.8", run.call_args.args[0][-1])
+
+    def test_non_ip_output_does_not_count_as_dns_answer(self):
+        tunnel = CloudflareTunnel()
+        result = subprocess.CompletedProcess([], 0, "not found", "")
+        with patch("radio_server.cloudflare.subprocess.run", return_value=result):
+            self.assertFalse(tunnel._resolve_with_fresh_process("radio.trycloudflare.com")[0])
+
 
 class TunnelValidationTests(unittest.TestCase):
     # MPEG-1 Layer III, 128 kbps, 44.1 kHz. Frame length = 417 bytes.
@@ -123,6 +153,11 @@ class TunnelValidationTests(unittest.TestCase):
 
     def test_http_failure_is_not_ready(self):
         self.assertFalse(self.probe(self.sample, "audio/mpeg", status="503", returncode=22)[0])
+
+    def test_530_is_not_audio_even_if_body_has_bytes(self):
+        ok, message = self.probe(b"<html>" + b"x" * 7721, "text/html", status="530", returncode=22)
+        self.assertFalse(ok)
+        self.assertIn("530", message)
 
     def test_empty_or_truncated_stream_is_not_ready(self):
         self.assertFalse(self.probe(self.sample[:100], "audio/mpeg")[0])
