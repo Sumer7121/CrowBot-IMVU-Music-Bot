@@ -200,15 +200,18 @@ class RadioStreamServer:
                 )
                 self.send_header(
                     "Cache-Control",
-                    "no-cache"
+                    "no-store, no-cache, private, no-transform"
                 )
                 self.send_header(
                     "Pragma",
                     "no-cache"
                 )
-                # This is an indefinite, close-delimited MP3 response; no
-                # Content-Length or chunk framing is sent. Advertising
-                # keep-alive here confuses strict HTTP proxies and players.
+                # Explicit HTTP/1.1 framing allows reverse proxies to forward
+                # each audio chunk immediately, without waiting for EOF.
+                # Older HTTP/1.0 listeners retain close-delimited MP3.
+                self._chunked = self.request_version == "HTTP/1.1"
+                if self._chunked:
+                    self.send_header("Transfer-Encoding", "chunked")
                 self.close_connection = True
                 self.send_header(
                     "Connection",
@@ -234,6 +237,13 @@ class RadioStreamServer:
                     "Access-Control-Allow-Origin",
                     "*"
                 )
+
+            def _write_audio(self, data):
+                if self._chunked:
+                    self.wfile.write(f"{len(data):X}\r\n".encode("ascii") + data + b"\r\n")
+                else:
+                    self.wfile.write(data)
+                self.wfile.flush()
 
             def do_HEAD(self):
                 if self.path != "/stream.mp3":
@@ -305,8 +315,7 @@ class RadioStreamServer:
                         f"{self.client_address[0]}"
                     )
 
-                    self.wfile.write(first_data)
-                    self.wfile.flush()
+                    self._write_audio(first_data)
 
                     while parent.running:
                         try:
@@ -326,8 +335,7 @@ class RadioStreamServer:
                             continue
 
                         try:
-                            self.wfile.write(data)
-                            self.wfile.flush()
+                            self._write_audio(data)
 
                         except (
                             BrokenPipeError,
@@ -336,6 +344,13 @@ class RadioStreamServer:
                             OSError,
                         ):
                             break
+
+                    if self._chunked:
+                        try:
+                            self.wfile.write(b"0\r\n\r\n")
+                            self.wfile.flush()
+                        except OSError:
+                            pass
 
                 except (
                     BrokenPipeError,
@@ -453,6 +468,8 @@ class RadioStreamServer:
             "0",
             "-id3v2_version",
             "0",
+            "-flush_packets",
+            "1",
             "-f",
             "mp3",
             "pipe:1",
@@ -491,6 +508,8 @@ class RadioStreamServer:
             "0",
             "-id3v2_version",
             "0",
+            "-flush_packets",
+            "1",
             "-f",
             "mp3",
             "pipe:1",

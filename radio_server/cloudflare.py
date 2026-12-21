@@ -577,12 +577,12 @@ class CloudflareTunnel(QObject):
                 result = subprocess.run(
                     ["curl.exe", "--silent", "--show-error", "--location",
                      "--proto", "=https", "--proto-redir", "=https",
-                     "--fail", "--max-time", "6", "--limit-rate", "64K",
+                     "--no-buffer", "--fail", "--max-time", "15", "--limit-rate", "64K",
                      "--output", str(body_path),
                      "--write-out", "%{http_code}\\n%{content_type}",
                      stream_url],
                     capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=10, creationflags=creation_flags,
+                    errors="replace", timeout=20, creationflags=creation_flags,
                 )
                 if not self.running:
                     return False, "Tunnel stopped during curl validation."
