@@ -268,6 +268,7 @@ class CloudflareTunnel(QObject):
         if (
             parsed_url.scheme != "https"
             or not parsed_url.netloc
+            or self._is_service_hostname(parsed_url.hostname or "")
             or parsed_url.path not in ("", "/")
             or parsed_url.query
             or parsed_url.fragment
@@ -283,12 +284,45 @@ class CloudflareTunnel(QObject):
     # CLOUDFLARED OUTPUT
     # =========================================================
 
+    @staticmethod
+    def _is_service_hostname(hostname):
+        return hostname.lower().rstrip(".") in {
+            "localhost.run", "admin.localhost.run", "www.localhost.run",
+            "cd.localhost.run", "nextfe.localhost.run", "api.localhost.run",
+            "lhr.life", "lhr.rocks",
+        }
+
+    def _candidate_from_output(self, line):
+        """Only trust an actual SSH forwarding announcement, not the banner.
+
+        localhost.run prints administrative and support links before it prints
+        the assigned hostname. The real announcement identifies the same host
+        twice: '<host> tunneled with tls termination, https://<host>'.
+        """
+        if self._named_tunnel_url:
+            return ""  # The configured named tunnel is validated separately.
+        if self._tunnel_provider != "localhost.run":
+            return ""
+        # Strip terminal colour codes before matching the announcement.
+        line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
+        match = re.search(
+            r"(?P<host>[a-z0-9][a-z0-9.-]*)\s+tunneled\s+with\s+"
+            r"[^\r\n]*?https://(?P=host)(?=$|[\s/,|])",
+            line, re.IGNORECASE,
+        )
+        if not match:
+            return ""
+        hostname = match.group("host").lower()
+        if self._is_service_hostname(hostname):
+            return ""
+        if not hostname.endswith((".lhr.life", ".localhost.run", ".lhr.rocks")):
+            return ""
+        return "https://" + hostname
+
     def _read_output(self):
         try:
             if not self.process or not self.process.stdout:
                 return
-
-            pattern = re.compile(r"https://[A-Za-z0-9.-]+")
 
             for line in self.process.stdout:
                 if not self.running:
@@ -299,22 +333,15 @@ class CloudflareTunnel(QObject):
                 if clean_line:
                     print(f"[Tunnel] {clean_line}")
 
-                match = pattern.search(clean_line)
-                if not match:
-                    continue
-
-                candidate_url = match.group(0).rstrip("/")
-                hostname = (urlparse(candidate_url).hostname or "").lower()
-                if self._named_tunnel_url and candidate_url != self._named_tunnel_url:
-                    continue
-                if self._tunnel_provider == "localhost.run" and not (
-                    hostname.endswith(".lhr.life")
-                    or hostname.endswith(".localhost.run")
-                    or hostname.endswith(".lhr.rocks")
-                ):
+                candidate_url = self._candidate_from_output(clean_line)
+                if not candidate_url:
                     continue
 
                 with self._lock:
+                    rotated = bool(self.public_url and candidate_url != self.public_url)
+                    if rotated:
+                        self.public_url = ""
+                        self._ready_emitted = False
                     already_testing = (
                         candidate_url == self._candidate_url
                         and self.validation_thread is not None
@@ -328,6 +355,8 @@ class CloudflareTunnel(QObject):
                     if not already_testing and not already_ready:
                         self._candidate_url = candidate_url
 
+                if rotated:
+                    self.tunnel_stopped.emit()
                 if already_testing or already_ready:
                     continue
 
@@ -574,7 +603,10 @@ class CloudflareTunnel(QObject):
 
     def _validate_candidate(self, candidate_url):
         stream_url = candidate_url.rstrip("/") + "/stream.mp3"
-        hostname = candidate_url.split("://", 1)[-1].split("/", 1)[0]
+        hostname = urlparse(candidate_url).hostname or ""
+        if self._is_service_hostname(hostname):
+            self.tunnel_error.emit("Rejected management URL instead of a radio tunnel: " + candidate_url)
+            return
 
         max_attempts = 90
         retry_delay_seconds = 1.0

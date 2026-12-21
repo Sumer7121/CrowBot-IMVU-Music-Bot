@@ -1435,6 +1435,12 @@ class IMVUWebController:
 
 
 
+        if (urlparse(stream_url).hostname or "").lower().rstrip(".") == "admin.localhost.run":
+            raise ValueError(
+                "localhost.run's admin portal is not a radio stream. "
+                "Reconnect CrowBot to obtain its assigned public radio URL."
+            )
+
         if not stream_url.startswith("https://"):
 
             raise ValueError(

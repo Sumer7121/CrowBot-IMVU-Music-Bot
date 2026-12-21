@@ -8,6 +8,44 @@ from bot.imvu_web_controller import IMVUWebController
 from radio_server.cloudflare import CloudflareTunnel
 
 
+class TunnelURLSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.tunnel = CloudflareTunnel()
+        self.tunnel._tunnel_provider = "localhost.run"
+
+    def test_admin_banner_is_ignored(self):
+        self.assertEqual(self.tunnel._candidate_from_output(
+            "To manage custom domains go to https://admin.localhost.run/"
+        ), "")
+
+    def test_other_banner_urls_are_ignored(self):
+        for line in ("https://localhost.run/docs/",
+                     "https://twitter.com/localhost_run",
+                     "Visit https://nextfe.localhost.run"):
+            self.assertEqual(self.tunnel._candidate_from_output(line), "")
+
+    def test_actual_forwarding_announcement_is_accepted(self):
+        self.assertEqual(self.tunnel._candidate_from_output(
+            "937b45dd3c3a58.lhr.life tunneled with tls termination, https://937b45dd3c3a58.lhr.life"
+        ), "https://937b45dd3c3a58.lhr.life")
+
+    def test_admin_not_accepted_even_with_forwarding_words(self):
+        self.assertEqual(self.tunnel._candidate_from_output(
+            "admin.localhost.run tunneled with tls termination, https://admin.localhost.run"
+        ), "")
+
+    def test_mismatched_hostname_is_rejected(self):
+        self.assertEqual(self.tunnel._candidate_from_output(
+            "abcdefghijkl.lhr.life tunneled with tls termination, https://admin.localhost.run"
+        ), "")
+
+    def test_named_tunnel_uses_config_not_logs(self):
+        self.tunnel._named_tunnel_url = "https://my-radio.example.com"
+        self.assertEqual(self.tunnel._candidate_from_output(
+            "abcdef.lhr.life tunneled with tls termination, https://abcdef.lhr.life"
+        ), "")
+
+
 class TunnelValidationTests(unittest.TestCase):
     # MPEG-1 Layer III, 128 kbps, 44.1 kHz. Frame length = 417 bytes.
     # The probe checks frame headers; it doesn't decode the payload.
@@ -55,6 +93,11 @@ class IMVURadioAcceptanceTests(unittest.TestCase):
         controller.dismiss_radio_stream_error = MagicMock(return_value=True)
         controller.restore_chat_panel = MagicMock()
         return controller
+
+    def test_admin_portal_rejected_before_touching_imvu(self):
+        controller = IMVUWebController()
+        with self.assertRaisesRegex(ValueError, "admin portal"):
+            controller.set_stream_url("https://admin.localhost.run/stream.mp3")
 
     def test_delayed_imvu_error_is_not_success(self):
         controller = self.controller()
