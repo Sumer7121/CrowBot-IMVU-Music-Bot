@@ -30,7 +30,7 @@ def get_cloudflared_path():
     if development_path.exists():
         return development_path
 
-    return None
+    return shutil.which("cloudflared") or shutil.which("cloudflared.exe")
 
 
 class CloudflareTunnel(QObject):
@@ -57,6 +57,7 @@ class CloudflareTunnel(QObject):
 
         self._reconnect_attempts = 0
         self._retry_timer = None
+        self._startup_timer = None
         self._stop_requested = False
         self._named_tunnel_url = ""
         self._tunnel_provider = ""
@@ -142,40 +143,44 @@ class CloudflareTunnel(QObject):
             )
         else:
             ssh_client = shutil.which("ssh")
-            if not ssh_client:
-                self.tunnel_error.emit(
-                    "OpenSSH client was not found. Install the Windows "
-                    "OpenSSH Client feature, then restart CrowBot."
-                )
-                return False
-            try:
-                port = urlparse(self.local_url).port
-            except ValueError as error:
-                self.tunnel_error.emit(
-                    f"Invalid local radio URL {self.local_url!r}: {error}"
-                )
-                return False
-            if not port:
-                self.tunnel_error.emit(
-                    f"Local radio URL has no port: {self.local_url}"
-                )
-                return False
-            command = [
-                ssh_client,
-                "-o", "BatchMode=yes",
-                "-o", "ConnectTimeout=20",
-                "-o", "ServerAliveInterval=60",
-                "-o", "ServerAliveCountMax=3",
-                "-o", "StrictHostKeyChecking=accept-new",
-                "-R", f"80:127.0.0.1:{port}",
-                "nokey@localhost.run",
-            ]
+            quick_client = get_cloudflared_path()
             self._named_tunnel_url = ""
-            self._tunnel_provider = "localhost.run"
-            print(
-                f"[Tunnel] Starting free localhost.run HTTPS tunnel "
-                f"for {self.local_url} over SSH."
-            )
+            # First attempt is localhost.run; on a failed startup alternate
+            # with the bundled account-free Cloudflare quick tunnel, if present.
+            use_quick = bool(quick_client and (
+                not ssh_client or self._reconnect_attempts % 2 == 1
+            ))
+            if use_quick:
+                command = [
+                    str(quick_client), "tunnel", "--url", self.local_url,
+                    "--no-autoupdate",
+                ]
+                self._tunnel_provider = "Cloudflare quick tunnel"
+            elif ssh_client:
+                try:
+                    port = urlparse(self.local_url).port
+                except ValueError as error:
+                    self.tunnel_error.emit(f"Invalid local radio URL: {error}")
+                    return False
+                if not port:
+                    self.tunnel_error.emit(f"No port in {self.local_url}")
+                    return False
+                command = [
+                    ssh_client,
+                    "-o", "BatchMode=yes",
+                    "-o", "ConnectTimeout=20",
+                    "-o", "ExitOnForwardFailure=yes",
+                    "-o", "ServerAliveInterval=60",
+                    "-o", "ServerAliveCountMax=3",
+                    "-o", "StrictHostKeyChecking=accept-new",
+                    "-R", f"80:127.0.0.1:{port}",
+                    "nokey@localhost.run",
+                ]
+                self._tunnel_provider = "localhost.run"
+            else:
+                self.tunnel_error.emit("Neither OpenSSH nor cloudflared.exe was found.")
+                return False
+            print(f"[Tunnel] Starting {self._tunnel_provider} for {self.local_url}.")
 
         with self._lock:
             self.public_url = ""
@@ -203,8 +208,16 @@ class CloudflareTunnel(QObject):
                 creationflags=creation_flags,
             )
             self.running = True
+            process = self.process
+            if not named_config:
+                self._startup_timer = threading.Timer(
+                    75, self._startup_timed_out, args=(process,)
+                )
+                self._startup_timer.daemon = True
+                self._startup_timer.start()
             self.reader_thread = threading.Thread(
                 target=self._read_output,
+                args=(process,),
                 name="PublicTunnelOutputReader",
                 daemon=True,
             )
@@ -227,6 +240,7 @@ class CloudflareTunnel(QObject):
 
             return True
         except Exception as error:
+            self._cancel_startup_timer()
             self.process = None
             self.running = False
             self.tunnel_error.emit(str(error))
@@ -301,6 +315,12 @@ class CloudflareTunnel(QObject):
         """
         if self._named_tunnel_url:
             return ""  # The configured named tunnel is validated separately.
+        if self._tunnel_provider == "Cloudflare quick tunnel":
+            # Cloudflare emits the random trycloudflare hostname in its logs.
+            # Do not accept its documentation URL or the apex service domain.
+            match = re.search(r"https://([a-z0-9-]+\.trycloudflare\.com)(?=$|[\s/|])",
+                              line, re.IGNORECASE)
+            return "https://" + match.group(1).lower() if match else ""
         if self._tunnel_provider != "localhost.run":
             return ""
         # Strip terminal colour codes before matching the announcement.
@@ -319,13 +339,37 @@ class CloudflareTunnel(QObject):
             return ""
         return "https://" + hostname
 
-    def _read_output(self):
+    def _cancel_startup_timer(self):
+        if self._startup_timer is not None:
+            self._startup_timer.cancel()
+            self._startup_timer = None
+
+    def _startup_timed_out(self, process):
+        with self._lock:
+            if (self._stop_requested or not self.running or self._ready_emitted
+                    or self.process is not process or process.poll() is not None):
+                return
+            provider = self._tunnel_provider
+            received_url = bool(self._candidate_url)
+        reason = "stream did not validate" if received_url else "no public URL was assigned"
+        message = f"{provider} startup timed out: {reason}; reconnecting with backup when available."
+        print("[Tunnel] " + message)
+        self.status_changed.emit(message)
         try:
-            if not self.process or not self.process.stdout:
+            process.terminate()
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        except OSError:
+            pass
+
+    def _read_output(self, process):
+        try:
+            if not process.stdout:
                 return
 
-            for line in self.process.stdout:
-                if not self.running:
+            for line in process.stdout:
+                if not self.running or self.process is not process:
                     break
 
                 clean_line = line.strip()
@@ -372,12 +416,14 @@ class CloudflareTunnel(QObject):
                 )
                 self.validation_thread.start()
 
-            if (
-                self.running
-                and self.process
-                and self.process.poll() is not None
-            ):
-                return_code = self.process.returncode
+            if self.running and self.process is process:
+                # EOF can arrive just before poll() reports the exit.
+                try:
+                    return_code = process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    return_code = process.wait(timeout=3)
+                self._cancel_startup_timer()
                 self.running = False
 
                 with self._lock:
@@ -670,6 +716,7 @@ class CloudflareTunnel(QObject):
                 self._ready_emitted = True
                 self._reconnect_attempts = 0
 
+            self._cancel_startup_timer()
             print(
                 f"[Tunnel] Public stream returned audio: "
                 f"{stream_message}"
@@ -712,6 +759,7 @@ class CloudflareTunnel(QObject):
     def stop(self):
         self._stop_requested = True
         self.running = False
+        self._cancel_startup_timer()
 
         if self._retry_timer is not None:
             self._retry_timer.cancel()

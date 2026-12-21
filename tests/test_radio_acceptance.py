@@ -39,12 +39,60 @@ class TunnelURLSelectionTests(unittest.TestCase):
             "abcdefghijkl.lhr.life tunneled with tls termination, https://admin.localhost.run"
         ), "")
 
+    def test_quick_tunnel_ignores_docs_and_accepts_assigned_host(self):
+        self.tunnel._tunnel_provider = "Cloudflare quick tunnel"
+        self.assertEqual(self.tunnel._candidate_from_output("https://trycloudflare.com"), "")
+        self.assertEqual(self.tunnel._candidate_from_output("| https://blue-radio.trycloudflare.com |"),
+                         "https://blue-radio.trycloudflare.com")
+
     def test_named_tunnel_uses_config_not_logs(self):
         self.tunnel._named_tunnel_url = "https://my-radio.example.com"
         self.assertEqual(self.tunnel._candidate_from_output(
             "abcdef.lhr.life tunneled with tls termination, https://abcdef.lhr.life"
         ), "")
 
+
+class TunnelStartupTests(unittest.TestCase):
+    def test_stalled_process_is_terminated(self):
+        tunnel = CloudflareTunnel()
+        tunnel.running = True
+        tunnel._tunnel_provider = "localhost.run"
+        process = MagicMock()
+        process.poll.return_value = None
+        tunnel.process = process
+        tunnel._startup_timed_out(process)
+        process.terminate.assert_called_once()
+
+    def test_ready_or_old_process_not_terminated(self):
+        tunnel = CloudflareTunnel()
+        tunnel.running = True
+        process = MagicMock()
+        process.poll.return_value = None
+        tunnel.process = process
+        tunnel._ready_emitted = True
+        tunnel._startup_timed_out(process)
+        process.terminate.assert_not_called()
+        tunnel._ready_emitted = False
+        tunnel.process = MagicMock()
+        tunnel._startup_timed_out(process)
+        process.terminate.assert_not_called()
+
+    def test_retry_switches_to_quick_tunnel_if_available(self):
+        tunnel = CloudflareTunnel()
+        tunnel._reconnect_attempts = 1
+        process = MagicMock()
+        with (
+            patch.object(tunnel, "_load_named_tunnel_config", return_value=None),
+            patch("radio_server.cloudflare.shutil.which", return_value="ssh.exe"),
+            patch("radio_server.cloudflare.get_cloudflared_path", return_value="cloudflared.exe"),
+            patch("radio_server.cloudflare.subprocess.Popen", return_value=process) as popen,
+            patch("radio_server.cloudflare.threading.Timer"),
+            patch("radio_server.cloudflare.threading.Thread"),
+        ):
+            self.assertTrue(tunnel.start(_retry=True))
+            self.assertEqual(tunnel._tunnel_provider, "Cloudflare quick tunnel")
+            self.assertEqual(popen.call_args.args[0][0], "cloudflared.exe")
+            self.assertIn(tunnel.local_url, popen.call_args.args[0])
 
 class TunnelValidationTests(unittest.TestCase):
     # MPEG-1 Layer III, 128 kbps, 44.1 kHz. Frame length = 417 bytes.
