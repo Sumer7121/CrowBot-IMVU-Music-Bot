@@ -350,7 +350,7 @@ class MultiRoomHub(QObject):
         session.stream_url = ""
         session.dj.set_ready(False)
         self.states[room_id] = "Tunnel disconnected"
-        self._log(room_id, "Cloudflare tunnel stopped; radio URL is no longer usable.")
+        self._log(room_id, "Public tunnel disconnected; radio URL is no longer usable.")
         self.refresh_ui()
 
     @Slot(str, int, str)
@@ -369,7 +369,7 @@ class MultiRoomHub(QObject):
                     "refusing to attach another room to that same stream."
                 )
                 return
-        self._log(room_id, f"Private Cloudflare stream validated: {url}")
+        self._log(room_id, f"Private public stream validated: {url}")
         self._load_radio(room_id, epoch, url)
 
     def _load_radio(self, room_id, epoch, url):
@@ -390,6 +390,7 @@ class MultiRoomHub(QObject):
             worker = self.radio_worker_class(
                 url, self.window, room_url=session.room_url + "/"
             )
+            worker.requested_radio_url = url
             self.radio_workers[room_id] = worker
             if hasattr(worker, "progress"):
                 worker.progress.connect(
@@ -443,13 +444,23 @@ class MultiRoomHub(QObject):
 
     @Slot(str, object)
     def _imvu_radio_worker_finished(self, room_id, worker):
+        was_current = self.radio_workers.get(room_id) is worker
         self._worker_finished(self.radio_workers, room_id, worker)
+        session = self.sessions.get(room_id)
+        if was_current and session and session.tunnel:
+            latest_url = session.tunnel.get_stream_url()
+            if latest_url and latest_url != getattr(worker, "requested_radio_url", ""):
+                self._load_radio(room_id, self._epoch[room_id], latest_url)
 
     @Slot(str, int, str)
     def _radio_loaded(self, room_id, epoch, url):
         if not self._current(room_id, epoch):
             return
-        self.sessions[room_id].stream_url = url
+        session = self.sessions[room_id]
+        if session.tunnel and url != session.tunnel.get_stream_url():
+            self._log(room_id, "Ignoring LOAD confirmation for an expired tunnel URL.")
+            return
+        session.stream_url = url
         self.states[room_id] = "Connected"
         self.sessions[room_id].dj.set_ready(True)
         self._log(room_id, "Own radio link loaded in IMVU. Confirm audio by checking listeners.")
@@ -731,7 +742,8 @@ class MultiRoomHub(QObject):
         if not session:
             self._log(room_id, "Connect the room before reloading radio.")
             return
-        url = session.stream_url or (session.tunnel.get_stream_url() if session.tunnel else "")
+        # Never attempt to load a cached URL after the public tunnel rotates.
+        url = session.tunnel.get_stream_url() if session.tunnel else ""
         if not url:
             self._log(room_id, "Tunnel isn't ready yet; try reconnecting.")
             return
@@ -741,7 +753,7 @@ class MultiRoomHub(QObject):
             session.music_controller._radio_generation = (
                 session.radio_server.get_source_state()[1]
             )
-        self._log(room_id, "Reloading this room's own Cloudflare radio URL...")
+        self._log(room_id, "Reloading this room's current public radio URL...")
         self._load_radio(room_id, self._epoch[room_id], url)
 
     def _retire(self, room_id, registry, timeout=1500):

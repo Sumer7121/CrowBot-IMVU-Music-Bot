@@ -140,10 +140,12 @@ class BotAuditTests(unittest.TestCase):
         previous = controller._radio_generation
         hub = MagicMock()
         hub.sessions = {"111-1": SimpleNamespace(
-            stream_url="https://example.com/stream.mp3",
+            stream_url="https://expired.example.com/stream.mp3",
+            tunnel=SimpleNamespace(get_stream_url=lambda: "https://example.com/stream.mp3"),
             radio_server=radio, music_controller=controller)}
         hub._epoch = {"111-1": 1}
         MultiRoomHub.reload_radio(hub, "111-1")
+        hub._load_radio.assert_called_once_with("111-1", 1, "https://example.com/stream.mp3")
         self.assertNotEqual(controller._radio_generation, previous)
         self.assertTrue(controller.on_radio_track_finished(
             "http://local/a.mp3", radio.get_source_state()[1]))

@@ -36,6 +36,7 @@ class LocalRadioSmokeTests(unittest.TestCase):
                     response = urlopen(f"http://127.0.0.1:{port}/stream.mp3", timeout=8)
                     responses.append(response)
                     self.assertEqual(response.headers.get_content_type(), "audio/mpeg")
+                    self.assertEqual(response.headers.get("Connection"), "close")
                     self.assertTrue(response.read(1024))
                 first.set_source(str(source), force_restart=True)
                 self.assertTrue(finished.wait(8), "Public FFmpeg EOF callback missing")

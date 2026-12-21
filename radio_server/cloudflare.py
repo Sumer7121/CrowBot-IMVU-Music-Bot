@@ -4,6 +4,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -304,6 +305,8 @@ class CloudflareTunnel(QObject):
 
                 candidate_url = match.group(0).rstrip("/")
                 hostname = (urlparse(candidate_url).hostname or "").lower()
+                if self._named_tunnel_url and candidate_url != self._named_tunnel_url:
+                    continue
                 if self._tunnel_provider == "localhost.run" and not (
                     hostname.endswith(".lhr.life")
                     or hostname.endswith(".localhost.run")
@@ -353,11 +356,10 @@ class CloudflareTunnel(QObject):
                     self._candidate_url = ""
                     self._ready_emitted = False
 
-                if return_code != 0:
+                # Invalidate the room's old URL even when reconnecting.
+                self.tunnel_stopped.emit()
+                if not self._stop_requested:
                     self._schedule_reconnect(return_code)
-                else:
-                    self.status_changed.emit("Public tunnel stopped.")
-                    self.tunnel_stopped.emit()
 
         except Exception as error:
             if self.running:
@@ -499,120 +501,71 @@ class CloudflareTunnel(QObject):
     # PUBLIC STREAM CHECK IN FRESH PROCESS
     # =========================================================
 
+    @staticmethod
+    def _has_mp3_frames(data):
+        """Recognize consecutive MPEG Layer III frames, not HTML/error bodies."""
+        def frame_length(offset):
+            if offset + 4 > len(data):
+                return 0
+            a, b, c, _ = data[offset:offset + 4]
+            version = (b >> 3) & 3
+            layer = (b >> 1) & 3
+            bitrate_idx = c >> 4
+            rate_idx = (c >> 2) & 3
+            if (a != 0xff or b & 0xe0 != 0xe0 or version == 1
+                    or layer != 1 or bitrate_idx in (0, 15) or rate_idx == 3):
+                return 0
+            rates = (44100, 48000, 32000)
+            rate = rates[rate_idx] // {3: 1, 2: 2, 0: 4}[version]
+            bitrates = ((0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+                        if version == 3 else
+                        (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160))
+            return (144000 if version == 3 else 72000) * bitrates[bitrate_idx] // rate + ((c >> 1) & 1)
+
+        for offset in range(max(0, len(data) - 4)):
+            length = frame_length(offset)
+            if length and frame_length(offset + length):
+                return True
+        return False
+
     def _probe_stream_with_fresh_process(self, stream_url):
+        """Check the public GET as a real listener: HTTPS, audio type and MP3 frames.
+
+        A live stream intentionally times out instead of reaching EOF.
+        curl exit 28 is acceptable only with a successful audio response and
+        valid audio frames. A proxy's HTTP 200 HTML page is never radio-ready.
         """
-        Validate the public audio stream with Windows curl.exe.
-
-        curl.exe has already been proven on this machine to:
-          - resolve the trycloudflare.com hostname,
-          - complete TLS,
-          - receive HTTP 200,
-          - receive audio/mpeg bytes through the tunnel.
-
-        The stream is continuous, so we intentionally stop after receiving
-        a small amount of audio instead of waiting for EOF.
-        """
-        creation_flags = 0
-        if hasattr(subprocess, "CREATE_NO_WINDOW"):
-            creation_flags = subprocess.CREATE_NO_WINDOW
-
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
-            command = [
-                "curl.exe",
-                "--silent",
-                "--show-error",
-                "--location",
-                "--fail",
-                "--max-time",
-                "15",
-                "--range",
-                "0-4095",
-                "--output",
-                "-",
-                stream_url,
-            ]
-
-            process = subprocess.Popen(
-                command,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                stdin=subprocess.DEVNULL,
-                creationflags=creation_flags,
-            )
-
-            received = bytearray()
-            deadline = time.time() + 15.0
-
-            while time.time() < deadline:
+            with tempfile.TemporaryDirectory() as directory:
+                body_path = Path(directory) / "sample.mp3"
+                result = subprocess.run(
+                    ["curl.exe", "--silent", "--show-error", "--location",
+                     "--proto", "=https", "--proto-redir", "=https",
+                     "--fail", "--max-time", "6", "--limit-rate", "64K",
+                     "--output", str(body_path),
+                     "--write-out", "%{http_code}\\n%{content_type}",
+                     stream_url],
+                    capture_output=True, text=True, encoding="utf-8",
+                    errors="replace", timeout=10, creationflags=creation_flags,
+                )
                 if not self.running:
-                    try:
-                        process.kill()
-                    except Exception:
-                        pass
                     return False, "Tunnel stopped during curl validation."
-
-                chunk = process.stdout.read(1024) if process.stdout else b""
-
-                if chunk:
-                    received.extend(chunk)
-
-                    if len(received) >= 4096:
-                        try:
-                            process.kill()
-                        except Exception:
-                            pass
-
-                        try:
-                            process.wait(timeout=2)
-                        except Exception:
-                            pass
-
-                        return True, f"BYTES={len(received)}"
-
-                if process.poll() is not None:
-                    break
-
-                time.sleep(0.05)
-
-            if len(received) > 0:
-                try:
-                    if process.poll() is None:
-                        process.kill()
-                except Exception:
-                    pass
-
-                return True, f"BYTES={len(received)}"
-
-            try:
-                if process.poll() is None:
-                    process.kill()
-            except Exception:
-                pass
-
-            stderr_text = ""
-
-            try:
-                if process.stderr:
-                    stderr_text = process.stderr.read().decode(
-                        "utf-8",
-                        errors="replace",
-                    ).strip()
-            except Exception:
-                pass
-
-            return False, (
-                stderr_text
-                or f"curl.exe returned no audio bytes "
-                   f"(exit code {process.poll()})."
-            )
-
+                status, _, content_type = result.stdout.strip().partition("\n")
+                content_type = content_type.split(";", 1)[0].strip().lower()
+                if result.returncode not in (0, 28):
+                    return False, result.stderr.strip() or f"curl exit {result.returncode}"
+                if status != "200":
+                    return False, f"Public stream HTTP status {status or 'unknown'} (expected 200)"
+                if content_type not in ("audio/mpeg", "audio/mp3", "audio/mpeg3", "audio/x-mp3"):
+                    return False, f"Public URL returned {content_type or 'no Content-Type'}, not MP3 audio"
+                data = body_path.read_bytes() if body_path.exists() else b""
+                if not self._has_mp3_frames(data):
+                    return False, f"Public URL returned {len(data)} bytes without consecutive MP3 frames"
+                return True, f"HTTP 200, {content_type}, valid MP3 frames ({len(data)} bytes)"
         except FileNotFoundError:
-            return False, (
-                "curl.exe was not found. Windows curl.exe is required "
-                "for the public stream readiness check."
-            )
-
-        except Exception as error:
+            return False, "Windows curl.exe was not found."
+        except (OSError, subprocess.SubprocessError) as error:
             return False, f"curl.exe validation error: {error}"
 
     # =========================================================
@@ -694,7 +647,7 @@ class CloudflareTunnel(QObject):
                 f"{stream_url}"
             )
 
-            self.status_changed.emit("Cloudflare tunnel ready.")
+            self.status_changed.emit(f"{self._tunnel_provider} ready: verified MP3 audio.")
             self.tunnel_started.emit(stream_url)
             return
 

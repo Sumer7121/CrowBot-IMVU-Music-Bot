@@ -1625,7 +1625,10 @@ class IMVUWebController:
 
             previous_url = self.get_current_stream_url()
 
-
+            # Clear an error left by the previous station before attempting LOAD.
+            if self.radio_stream_error_dialog_visible():
+                if not self.dismiss_radio_stream_error():
+                    raise RuntimeError("Cannot dismiss the previous IMVU radio stream error.")
 
             self.set_stream_url(stream_url)
 
@@ -1634,6 +1637,19 @@ class IMVUWebController:
             # Clicking LOAD is not proof that the selected room accepted
             # this stream. Check the field after the click and surface any
             # mismatch instead of reporting an unconditional success.
+            # LOAD is asynchronous. A field retaining the URL is not proof of
+            # acceptance: the stream error modal can appear several seconds later.
+            for _ in range(24):
+                if self.radio_stream_error_dialog_visible():
+                    self.dismiss_radio_stream_error()
+                    raise RuntimeError(
+                        "IMVU rejected the radio stream (RADIO STREAM ERROR): "
+                        + stream_url
+                    )
+                self.page.wait_for_timeout(500)
+            if self.radio_stream_error_dialog_visible():
+                self.dismiss_radio_stream_error()
+                raise RuntimeError("IMVU rejected the radio stream: " + stream_url)
             actual_url = self.get_current_stream_url().strip()
             if actual_url != stream_url.strip():
                 raise RuntimeError(

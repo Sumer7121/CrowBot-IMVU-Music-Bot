@@ -206,9 +206,13 @@ class RadioStreamServer:
                     "Pragma",
                     "no-cache"
                 )
+                # This is an indefinite, close-delimited MP3 response; no
+                # Content-Length or chunk framing is sent. Advertising
+                # keep-alive here confuses strict HTTP proxies and players.
+                self.close_connection = True
                 self.send_header(
                     "Connection",
-                    "keep-alive"
+                    "close"
                 )
                 self.send_header(
                     "icy-name",
