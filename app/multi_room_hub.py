@@ -471,9 +471,17 @@ class MultiRoomHub(QObject):
             self._log(room_id, "Ignoring LOAD confirmation for an expired tunnel URL.")
             return
         session.stream_url = url
-        self.states[room_id] = "Connected"
+        worker = self.radio_workers.get(room_id)
+        confirmation = getattr(worker, "radio_load_confirmation", "acknowledged")
+        if confirmation == "submitted":
+            self.states[room_id] = "Radio submitted"
+            self._log(room_id, "IMVU LOAD clicked without a visible rejection, but the editor cleared. "
+                      "Play a song and check its audio in IMVU; playback is not yet confirmed.")
+        else:
+            self.states[room_id] = "Connected"
+            self._log(room_id, "Own radio link loaded in IMVU. Confirm audio by checking listeners.")
+        # Both a verified LOAD and a submitted LOAD allow a test song.
         self.sessions[room_id].dj.set_ready(True)
-        self._log(room_id, "Own radio link loaded in IMVU. Confirm audio by checking listeners.")
         self.refresh_ui()
 
     def _fail(self, room_id, epoch, text):
@@ -850,6 +858,10 @@ class MultiRoomHub(QObject):
                             status = "Playing · broadcasting" if health["clients"] else "Playing · no listeners"
                     else:
                         status = "Ready · idle" if health["clients"] else "Ready · no listeners"
+                elif self.states.get(room_id) == "Radio submitted":
+                    status = ("Broadcasting · verify in IMVU" if health["source_set"]
+                              and health["audio_recent"] and health["clients"]
+                              else "Radio submitted · test audio")
                 else:
                     status = self.states.get(room_id, "Connecting")
                 records.append({

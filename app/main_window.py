@@ -456,7 +456,13 @@ class IMVURadioUpdateWorker(QThread):
 
 
 
-            self.progress.emit("IMVU Radio LOAD acknowledged with matching URL.")
+            self.radio_load_confirmation = result.get("confirmation", "acknowledged")
+            if self.radio_load_confirmation == "submitted":
+                self.progress.emit("IMVU LOAD submitted; the URL editor cleared. Test audio in the room.")
+            elif self.radio_load_confirmation == "playing":
+                self.progress.emit("IMVU media playback verified for this radio URL.")
+            else:
+                self.progress.emit("IMVU Radio LOAD acknowledged with matching URL.")
             print("IMVU: Stream URL entered and LOAD clicked.")
 
 

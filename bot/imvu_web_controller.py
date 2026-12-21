@@ -1587,6 +1587,29 @@ class IMVUWebController:
 
 
 
+    def _read_radio_input_passively(self):
+        """Read the current editor without reopening Media or toggling radio."""
+        try:
+            radio_input = self.radio_url_input()
+            if radio_input.count() and radio_input.first.is_visible():
+                return radio_input.first.input_value(timeout=1500).strip()
+        except Exception:
+            pass
+        return ""
+
+    def _radio_media_is_playing(self, stream_url):
+        """Positive evidence from the room's actual HTML media, if exposed."""
+        try:
+            return bool(self.page.locator("audio, video").evaluate_all(
+                """(elements, url) => elements.some(el =>
+                    (el.currentSrc === url || el.src === url) &&
+                    !el.error && el.readyState >= 2 && !el.paused
+                )""",
+                stream_url,
+            ))
+        except Exception:
+            return False
+
     def load_stream(self, stream_url):
 
         """
@@ -1656,18 +1679,33 @@ class IMVUWebController:
             if self.radio_stream_error_dialog_visible():
                 self.dismiss_radio_stream_error()
                 raise RuntimeError("IMVU rejected the radio stream: " + stream_url)
-            actual_url = self.get_current_stream_url().strip()
-            if actual_url != stream_url.strip():
+            # The station editor can reset or disappear on a successful LOAD.
+            # Do not reopen Media or toggle Radio merely to inspect that editor.
+            requested_url = stream_url.strip()
+            actual_url = self._read_radio_input_passively()
+            playing = self._radio_media_is_playing(requested_url)
+            if actual_url and actual_url != requested_url and not playing:
                 raise RuntimeError(
-                    "IMVU radio URL changed or disappeared after LOAD "
+                    "IMVU radio URL changed after LOAD "
                     f"in room {self.get_room_url()}. "
-                    f"Expected {stream_url!r}, found {actual_url!r}."
+                    f"Expected {requested_url!r}, found {actual_url!r}."
                 )
+
+            if playing:
+                confirmation = "playing"
+            elif actual_url == requested_url:
+                confirmation = "acknowledged"
+            else:
+                # The verified URL was entered and LOAD was clicked without a
+                # visible error. Allow a music test, but never imply playback
+                # has been confirmed when the editor reset.
+                confirmation = "submitted"
 
             return {
                 "previous_url": previous_url,
-                "new_url": actual_url,
+                "new_url": requested_url,
                 "loaded": True,
+                "confirmation": confirmation,
             }
 
 

@@ -184,6 +184,8 @@ class IMVURadioAcceptanceTests(unittest.TestCase):
         controller.page = MagicMock()
         controller._radio_controls_are_visible_now = MagicMock(return_value=True)
         controller.get_current_stream_url = MagicMock(return_value=self.url)
+        controller._read_radio_input_passively = MagicMock(return_value=self.url)
+        controller._radio_media_is_playing = MagicMock(return_value=False)
         controller.set_stream_url = MagicMock()
         controller.click_load = MagicMock()
         controller.dismiss_radio_stream_error = MagicMock(return_value=True)
@@ -208,6 +210,32 @@ class IMVURadioAcceptanceTests(unittest.TestCase):
         controller.radio_stream_error_dialog_visible = MagicMock(return_value=False)
         self.assertTrue(controller.load_stream(self.url)["loaded"])
         controller.restore_chat_panel.assert_called_once()
+
+    def test_cleared_editor_without_rejection_is_submitted_not_error(self):
+        controller = self.controller()
+        controller.radio_stream_error_dialog_visible = MagicMock(return_value=False)
+        controller._read_radio_input_passively.return_value = ""
+        result = controller.load_stream(self.url)
+        self.assertEqual(result["confirmation"], "submitted")
+        self.assertEqual(result["new_url"], self.url)
+        self.assertTrue(result["loaded"])
+        controller.get_current_stream_url.assert_called_once()
+        controller.restore_chat_panel.assert_called_once()
+
+    def test_cleared_editor_with_active_media_is_playing(self):
+        controller = self.controller()
+        controller.radio_stream_error_dialog_visible = MagicMock(return_value=False)
+        controller._read_radio_input_passively.return_value = ""
+        controller._radio_media_is_playing.return_value = True
+        self.assertEqual(controller.load_stream(self.url)["confirmation"], "playing")
+
+    def test_changed_nonempty_editor_is_rejected(self):
+        controller = self.controller()
+        controller.radio_stream_error_dialog_visible = MagicMock(return_value=False)
+        controller._read_radio_input_passively.return_value = "https://other.example.com/stream.mp3"
+        controller.get_room_url = MagicMock(return_value="https://www.imvu.com/next/chat/room-1-1/")
+        with self.assertRaisesRegex(RuntimeError, "URL changed"):
+            controller.load_stream(self.url)
 
     def test_preexisting_modal_dismissed_before_load(self):
         controller = self.controller()

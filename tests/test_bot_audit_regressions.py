@@ -147,6 +147,21 @@ class BotAuditTests(unittest.TestCase):
             MultiRoomHub._tunnel_status(hub, "111-1", 1, message)
             self.assertEqual(hub.states["111-1"], state)
 
+    def test_submitted_radio_is_not_error_and_allows_test_song(self):
+        hub = MagicMock()
+        hub._current.return_value = True
+        url = "https://example.com/stream.mp3"
+        session = SimpleNamespace(
+            tunnel=SimpleNamespace(get_stream_url=lambda: url),
+            stream_url="", dj=MagicMock())
+        hub.sessions = {"111-1": session}
+        hub.radio_workers = {"111-1": SimpleNamespace(radio_load_confirmation="submitted")}
+        hub.states = {"111-1": "Loading IMVU radio"}
+        MultiRoomHub._radio_loaded(hub, "111-1", 1, url)
+        self.assertEqual(hub.states["111-1"], "Radio submitted")
+        self.assertEqual(session.stream_url, url)
+        session.dj.set_ready.assert_called_once_with(True)
+
     def test_radio_reload_still_advances_on_public_eof(self):
         controller, radio = self.controller()
         previous = controller._radio_generation
